@@ -53,6 +53,16 @@ Repository = "https://github.com/Klsx-Moli/The-Key"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# Share the canonical source assets; do not copy private evidence, release
+# artifacts or generated runtime state into Python distributions.
+[tool.setuptools.data-files]
+"share/thekey/governance/schemas" = ["governance/schemas/*.json"]
+"share/thekey/governance/policies" = ["governance/policies/*.yaml"]
+"share/thekey/governance/demo-authorizations" = ["governance/demo-authorizations/*.json"]
+"share/thekey/phases" = ["phases/*.yaml"]
+"share/thekey/prompts" = ["prompts/*.txt"]
+"share/thekey/examples/demo_app" = ["examples/demo_app/calculator.py", "examples/demo_app/test_calculator.py"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
