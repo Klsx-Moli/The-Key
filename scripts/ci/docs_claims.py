@@ -20,15 +20,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 TARGETS = [
-    "README.md", "README.en.md",
+    "README.md", "README.es.md", "README.en.md",
     "THREAT_MODEL.md", "THREAT_MODEL.en.md",
     "CONTRIBUTING.md", "CONTRIBUTING.en.md",
     "SECURITY.md",
 ]
 
-NEGATION = re.compile(
-    r"\b(no|not|never|sin|without|does not|doesn't|isn't|aren't|is not|are not|"
-    r"no proporciona|no promete|no garantiza|no afirma|no es|no provee|ni)\b",
+# Only a negation attached to this claim counts. A different sentence,
+# an unrelated negative statement or the "sin" inside "sin riesgo" must
+# not mask an affirmative claim.
+NEGATED_PREFIX = re.compile(
+    r"\b(?:no|not|never|without|sin|ni|doesn't|isn't|aren't)\b"
+    r"(?:\s+(?:an?|the|provide|promise|guarantee|claim|use|term|es|un[oa]?|el|"
+    r"proporciona|provee|promete|garantiza|afirma|uses|término)){0,6}"
+    r"[\s*`_\"'«»]*$",
     re.IGNORECASE,
 )
 
@@ -42,15 +47,21 @@ FORBIDDEN_CLAIMS = [
     re.compile(r"sin riesgo|risk[- ]free", re.IGNORECASE),
     re.compile(r"imposible de manipular|impossible to manipulate", re.IGNORECASE),
     re.compile(r"seguridad total|total security|full security", re.IGNORECASE),
-    re.compile(r"sandbox(ing)? (a nivel de |at the level of |de )?sistema operativo|os[- ]level sandbox|operating[- ]system sandbox", re.IGNORECASE),
+    re.compile(
+        r"sandbox(?:ing)? (?:a nivel de |at the level of |de )?sistema operativo|"
+        r"os[- ]level sandbox|operating[- ]\s*system sandbox", re.IGNORECASE,
+    ),
 ]
 
 
-def line_violates(rx: re.Pattern, line: str) -> bool:
-    if not rx.search(line):
-        return False
-    # Allow if the whole line is a negation of the claim.
-    return not NEGATION.search(line)
+def violations(rx: re.Pattern, text: str):
+    """Yield original line numbers, treating soft-wrapped prose as one sentence."""
+    for block in re.finditer(r"[^\n]+(?:\n(?![ \t]*\n)[^\n]+)*", text):
+        prose = block.group().replace("\n", " ")
+        for claim in rx.finditer(prose):
+            prefix = prose[:claim.start()].replace("**", "")
+            if not NEGATED_PREFIX.search(prefix):
+                yield 1 + text.count("\n", 0, block.start() + claim.start())
 
 
 def main() -> int:
@@ -58,14 +69,14 @@ def main() -> int:
     for name in TARGETS:
         p = ROOT / name
         if not p.exists():
+            problems.append(f"missing {name}")
             continue
-        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-            for rx in FORBIDDEN_TERMS:
-                if line_violates(rx, line):
-                    problems.append(f"{name}:{i}: forbidden term '{rx.pattern}'")
-            for rx in FORBIDDEN_CLAIMS:
-                if line_violates(rx, line):
-                    problems.append(f"{name}:{i}: disallowed claim '{rx.pattern}'")
+        text = p.read_text(encoding="utf-8")
+        for kind, patterns in (("forbidden term", FORBIDDEN_TERMS),
+                               ("disallowed claim", FORBIDDEN_CLAIMS)):
+            for rx in patterns:
+                for line in violations(rx, text):
+                    problems.append(f"{name}:{line}: {kind} '{rx.pattern}'")
     print("=" * 60)
     print("THEKEY DOCS CLAIMS GATE")
     print("=" * 60)

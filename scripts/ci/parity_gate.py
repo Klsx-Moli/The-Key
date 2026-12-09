@@ -4,7 +4,7 @@ Compares paired documents on NORMATIVE invariants only (not sentence-by-
 sentence). Fails the build if a material divergence is detected.
 
 Pairs and their invariants:
-  README.md / README.en.md:
+  README.es.md / README.md:
     version, quickstart_clone, quickstart_cd, demo_ps1, main_demo_cmd,
     workflow_isolation, no_os_sandbox_claim, deterministic_policy_auth,
     mutual_link
@@ -23,55 +23,35 @@ import re
 import sys
 from pathlib import Path
 
+if __package__:
+    from .docs_claims import FORBIDDEN_CLAIMS, violations
+else:  # Direct invocation from the repository root in CI.
+    from docs_claims import FORBIDDEN_CLAIMS, violations
+
 ROOT = Path(__file__).resolve().parents[2]
 
 VERSION = "0.2.0"
 
-NEGATION = re.compile(
-    r"\b(no|not|never|sin|without|does not|doesn't|isn't|aren't|is not|are not|"
-    r"no proporciona|no promete|no garantiza|no afirma|no es|no provee)\b",
-    re.IGNORECASE,
-)
+COMMON = [
+    ("version", re.compile(re.escape(VERSION))),
+    ("workflow_isolation", re.compile(r"aislamiento de flujo de trabajo|workflow isolation", re.I)),
+    ("deterministic_policy_auth",
+     re.compile(r"autorización de política|deterministic policy authorization", re.I)),
+]
+SAFETY_DOC_LINK = ("safety_doc_link", re.compile(r"\]\((?:README|SECURITY)\.md\)"))
 
 PAIRS = {
-    ("README.md", "README.en.md"): [
-        ("version", re.compile(r"0\.2\.0")),
-        ("quickstart_clone", re.compile(r"git clone")),
-        ("quickstart_cd", re.compile(r"cd THEKEY", re.IGNORECASE)),
-        ("demo_ps1", re.compile(r"demo\.ps1")),
+    ("README.es.md", "README.md"): [
+        *COMMON,
+        ("quickstart_clone", re.compile(r"^git clone https://github\.com/Klsx-Moli/The-Key\.git$",
+                                       re.MULTILINE)),
+        ("quickstart_cd", re.compile(r"^cd The-Key$", re.MULTILINE)),
+        ("demo_ps1", re.compile(r"scripts[\\/]demo\.ps1")),
         ("main_demo_cmd", re.compile(r"python -m thekey demo")),
-        ("workflow_isolation", re.compile(r"aislamiento de flujo de trabajo|workflow isolation", re.IGNORECASE)),
-        ("deterministic_policy_auth", re.compile(r"autorizaci.n de pol.tica|deterministic policy authorization", re.IGNORECASE)),
-        ("mutual_link", re.compile(r"README\.en\.md|README\.md")),
     ],
-    ("THREAT_MODEL.md", "THREAT_MODEL.en.md"): [
-        ("version", re.compile(r"0\.2\.0")),
-        ("workflow_isolation", re.compile(r"aislamiento de flujo de trabajo|workflow isolation", re.IGNORECASE)),
-        ("deterministic_policy_auth", re.compile(r"autorizaci.n de pol.tica|deterministic policy authorization", re.IGNORECASE)),
-        ("mutual_link", re.compile(r"README\.md|SECURITY\.md")),
-    ],
-    ("CONTRIBUTING.md", "CONTRIBUTING.en.md"): [
-        ("version", re.compile(r"0\.2\.0")),
-        ("workflow_isolation", re.compile(r"aislamiento de flujo de trabajo|workflow isolation", re.IGNORECASE)),
-        ("deterministic_policy_auth", re.compile(r"autorizaci.n de pol.tica|deterministic policy authorization", re.IGNORECASE)),
-        ("mutual_link", re.compile(r"README\.md|SECURITY\.md")),
-    ],
+    ("THREAT_MODEL.md", "THREAT_MODEL.en.md"): [*COMMON, SAFETY_DOC_LINK],
+    ("CONTRIBUTING.md", "CONTRIBUTING.en.md"): [*COMMON, SAFETY_DOC_LINK],
 }
-
-# Affirmative OS-sandbox claims must be ABSENT in both sides.
-FORBIDDEN_SANDBOX = [
-    re.compile(r"sandbox(ing)? (a nivel de|at the level of|de) sistema operativo", re.IGNORECASE),
-    re.compile(r"os[- ]level sandbox", re.IGNORECASE),
-    re.compile(r"operating[- ]system sandbox", re.IGNORECASE),
-]
-
-
-def has_positive(rx: re.Pattern, text: str) -> bool:
-    for line in text.splitlines():
-        if rx.search(line) and not NEGATION.search(line):
-            return True
-    return False
-
 
 def main() -> int:
     problems: list[str] = []
@@ -91,11 +71,11 @@ def main() -> int:
                 problems.append(f"{es_name}: missing invariant '{label}'")
             if not rx.search(en):
                 problems.append(f"{en_name}: missing invariant '{label}'")
-        for srx in FORBIDDEN_SANDBOX:
-            if has_positive(srx, es):
-                problems.append(f"{es_name}: affirmative OS-sandbox claim present")
-            if has_positive(srx, en):
-                problems.append(f"{en_name}: affirmative OS-sandbox claim present")
+        for name, peer, prose in ((es_name, en_name, es), (en_name, es_name, en)):
+            if not re.search(r"\[[^\]\n]+\]\((?:\./)?" + re.escape(peer) + r"\)", prose):
+                problems.append(f"{name}: missing link to {peer}")
+            if any(list(violations(rx, prose)) for rx in FORBIDDEN_CLAIMS):
+                problems.append(f"{name}: affirmative disallowed claim present")
 
     print("=" * 60)
     print("THEKEY ES/EN PARITY GATE")

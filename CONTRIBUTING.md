@@ -10,8 +10,8 @@ determinista; no proporciona sandboxing a nivel de sistema operativo.
 ## Preparar el entorno de desarrollo
 
 ```powershell
-git clone <URL_DEL_REPOSITORIO>
-cd THEKEY
+git clone https://github.com/Klsx-Moli/The-Key.git
+cd The-Key
 pwsh -NoProfile -File .\scripts\demo.ps1
 ```
 

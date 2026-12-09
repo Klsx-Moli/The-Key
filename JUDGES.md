@@ -6,7 +6,7 @@ THEKEY is a governed workflow for coding-agent changes: it keeps a declared plan
 
 ## Judge it in five minutes
 
-1. On Windows 10/11 x64, download the [portable judge build](https://github.com/Klsx-Moli/The-Key/releases/download/openai-build-week-2026-submission/THEKEY-Portable-Windows-x64.zip). If the Release asset is temporarily unavailable, use the identical [tag-pinned fallback](https://github.com/Klsx-Moli/The-Key/raw/openai-build-week-2026-submission/releases/openai-build-week-2026/THEKEY-Portable-Windows-x64.zip).
+1. On Windows 10/11 x64, download the [portable judge build from its verified repository snapshot](https://github.com/Klsx-Moli/The-Key/blob/fdb1121523309faddafe5ece76559e97d1fd1a2f/releases/openai-build-week-2026/THEKEY-Portable-Windows-x64.zip?raw=true).
 2. Verify its SHA-256 before opening it:
 
    ```powershell

@@ -10,8 +10,8 @@ does not provide OS-level sandboxing.
 ## Set up the development environment
 
 ```powershell
-git clone <URL_DEL_REPOSITORIO>
-cd THEKEY
+git clone https://github.com/Klsx-Moli/The-Key.git
+cd The-Key
 pwsh -NoProfile -File .\scripts\demo.ps1
 ```
 

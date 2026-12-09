@@ -51,7 +51,7 @@ collaborators configured in GitHub.
 
 ```powershell
 git clone https://github.com/Klsx-Moli/The-Key.git
-cd THEKEY
+cd The-Key
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -e .
