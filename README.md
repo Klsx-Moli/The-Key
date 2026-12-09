@@ -11,10 +11,9 @@ extension from prior-work claims and does not invent missing historical proof.
 
 ## Download the Windows portable judge build
 
-[**Download THEKEY-Portable-Windows-x64.zip**](https://github.com/Klsx-Moli/The-Key/releases/download/openai-build-week-2026-submission/THEKEY-Portable-Windows-x64.zip)
+[**Download THEKEY-Portable-Windows-x64.zip**](https://github.com/Klsx-Moli/The-Key/blob/fdb1121523309faddafe5ece76559e97d1fd1a2f/releases/openai-build-week-2026/THEKEY-Portable-Windows-x64.zip?raw=true)
 
-The GitHub Release asset is preferred. The identical, tag-pinned emergency
-fallback is [versioned in the repository](https://github.com/Klsx-Moli/The-Key/raw/openai-build-week-2026-submission/releases/openai-build-week-2026/THEKEY-Portable-Windows-x64.zip).
+This download is pinned to the repository snapshot containing the verified ZIP.
 
 Windows 10/11 x64 · no build · no Python · no Git · no API key · no account
 
@@ -66,7 +65,7 @@ persisted evidence to one run and transaction.
 - **Codex with GPT-5.6** was used to develop and review the project; it is not
   a runtime dependency.
 
-THEKEY uses an isolated workflow copy for verification and repair. That is **not
+THEKEY uses workflow isolation and deterministic policy authorization for verification and repair. That is **not
 an operating-system sandbox**: selected project tests remain trusted local code.
 Repair is deliberately bounded, never changes tests or installs dependencies,
 and only applies bytes that passed the configured gates with separate consent.
@@ -104,7 +103,16 @@ and [FINAL_REPORT.md](artifacts/build-week/FINAL_REPORT.md).
 
 ## Build from source
 
-Source reproduction is documented in
+To run the 0.2.0 core demo from a clean checkout:
+
+```powershell
+git clone https://github.com/Klsx-Moli/The-Key.git
+cd The-Key
+pwsh -NoProfile -File .\scripts\demo.ps1
+```
+
+The script installs the project and runs `python -m thekey demo` in its virtual environment.
+Judge Mode from source is documented in
 [Judge Quickstart](docs/build-week/JUDGE_QUICKSTART.md). It requires Windows
 11, PowerShell 7, Python 3.11+, and Git; judges do not need this path to
 evaluate the portable build.

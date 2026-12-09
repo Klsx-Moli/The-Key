@@ -12,6 +12,7 @@ def test_candidate_document_relative_links_resolve():
     missing: list[str] = []
     documents = [
         ROOT / "README.md",
+        ROOT / "README.es.md",
         ROOT / "README.en.md",
         ROOT / "BUILD_WEEK_CONTRIBUTION.md",
         ROOT / "BUILD_WEEK_CONTRIBUTION.es.md",

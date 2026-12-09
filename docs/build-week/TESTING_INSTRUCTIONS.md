@@ -3,8 +3,7 @@
 ## Platform and download
 
 - Supported portable platform: Windows 10 x64 and Windows 11 x64.
-- Download: [THEKEY-Portable-Windows-x64.zip](https://github.com/Klsx-Moli/The-Key/releases/download/openai-build-week-2026-submission/THEKEY-Portable-Windows-x64.zip)
-- Emergency fallback: [tag-pinned copy](https://github.com/Klsx-Moli/The-Key/raw/openai-build-week-2026-submission/releases/openai-build-week-2026/THEKEY-Portable-Windows-x64.zip)
+- Download: [commit-pinned THEKEY-Portable-Windows-x64.zip](https://github.com/Klsx-Moli/The-Key/blob/fdb1121523309faddafe5ece76559e97d1fd1a2f/releases/openai-build-week-2026/THEKEY-Portable-Windows-x64.zip?raw=true)
 - SHA-256: `589cdb85a7c478148b72d0337cfdb8b8454acc4e4c7c782b6e9a05b3969e2f0f`
 
 ```powershell

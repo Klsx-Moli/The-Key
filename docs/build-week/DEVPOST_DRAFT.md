@@ -80,7 +80,7 @@ Source-install fallback:
 
 ```powershell
 git clone https://github.com/Klsx-Moli/The-Key.git
-cd THEKEY
+cd The-Key
 git rev-parse HEAD
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
