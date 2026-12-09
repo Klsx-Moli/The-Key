@@ -1,18 +1,17 @@
 """Integration tests for the demo app and CLI surface."""
 
-import json
 
-import pytest
 
-from thekey.main import RunCoordinator
 from thekey.config import DEMO_APP_SOURCE
+from thekey.main import RunCoordinator
 
 
 def test_demo_app_original_is_defective():
     src = DEMO_APP_SOURCE.read_text(encoding="utf-8")
     assert "return a - b" in src
     # The ORIGINAL intentionally fails the test expectation.
-    import subprocess, sys
+    import subprocess
+    import sys
 
     result = subprocess.run(
         [sys.executable, "-c",

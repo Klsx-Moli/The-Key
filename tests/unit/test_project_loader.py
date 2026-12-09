@@ -1,12 +1,11 @@
 """Project Loader tests (section 48: PROJECT LOADER)."""
 
-import json
 
 import pytest
 
 from thekey.config import REAL_ROOT, RUNS_DIR, WORKSPACES_DIR
 from thekey.errors import InvalidArgumentsError
-from thekey.project_loader import ProjectLoader, inspect_project
+from thekey.project_loader import inspect_project
 
 FIX = REAL_ROOT / "tests" / "fixtures"
 

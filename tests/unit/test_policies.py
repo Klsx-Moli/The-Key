@@ -1,6 +1,5 @@
 """Policy engine tests (section 31: POLICIES)."""
 
-import copy
 
 import pytest
 

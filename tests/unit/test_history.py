@@ -1,6 +1,5 @@
 """Run History tests (section 48: HISTORY)."""
 
-import json
 
 from thekey.config import RUNS_DIR
 from thekey.history import RunHistory, history_rebuild, history_verify
@@ -38,14 +37,20 @@ def test_append_new_run():
 def test_legacy_run_indexing():
     _clean_history()
     # A 0.1.0-style run dir with manifest + decision, no project-profile.
-    from thekey.runs import RunManager
-    from thekey.config import DEMO_APP_SOURCE
+    from thekey.runs import RunManager, RunRequest
     rm = RunManager(RUNS_DIR)
-    run = rm.create_run(__import__("thekey.runs", fromlist=["RunRequest"]).RunRequest(title="legacy"))
+    run = rm.create_run(RunRequest(title="legacy"))
     # Minimal artifacts so history can derive something.
-    run.write_json("manifest.json", {"run_id": run.run_id, "schema_version": "1.0",
-                                      "created_at": "2026-07-01T00:00:00Z", "engine_version": "0.1.0",
-                                      "status": "DONE"})
+    run.write_json(
+        "manifest.json",
+        {
+            "run_id": run.run_id,
+            "schema_version": "1.0",
+            "created_at": "2026-07-01T00:00:00Z",
+            "engine_version": "0.1.0",
+            "status": "DONE",
+        },
+    )
     run.write_json("decision.json", {"run_id": run.run_id, "decision": "RELEASE_ELIGIBLE",
                                      "policy_id": "local-python-demo", "approver_identity": "x",
                                      "reason": "ok", "gates": [], "evidence_missing": []})
@@ -102,13 +107,20 @@ def test_corrupt_run_marked():
     c.decide()
     # Now corrupt: add a run dir with manifest but missing decision file while
     # decision.json references it (simulate by writing a bad decision path).
-    from thekey.runs import RunManager
     import thekey.runs as rn
+    from thekey.runs import RunManager
     rm = RunManager(RUNS_DIR)
     run = rm.create_run(rn.RunRequest(title="corrupt"))
-    run.write_json("manifest.json", {"run_id": run.run_id, "schema_version": "1.0",
-                                      "created_at": "2026-07-02T00:00:00Z", "engine_version": "0.1.0",
-                                      "status": "DONE"})
+    run.write_json(
+        "manifest.json",
+        {
+            "run_id": run.run_id,
+            "schema_version": "1.0",
+            "created_at": "2026-07-02T00:00:00Z",
+            "engine_version": "0.1.0",
+            "status": "DONE",
+        },
+    )
     # decision.json claims a missing file path indirectly: leave a dangling
     # decision that points at a non-existent artifact by writing decision.json
     # but removing it after indexing.

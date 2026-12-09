@@ -5,7 +5,12 @@ anything: every check is executed.
 """
 from __future__ import annotations
 
-import subprocess, sys, os, shutil, json, datetime, pathlib, tempfile, re
+import datetime
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile as _tf
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]  # scripts/ci -> repo root
 EVID = ROOT / "release_evidence"
@@ -26,11 +31,13 @@ results = {}
 rc, out, err = run([sys.executable, "-m", "thekey", "demo"])
 demo_ok = rc == 0 and "RELEASE_ELIGIBLE" in out and "gates_passed: 4" in out
 results["demo"] = (rc, demo_ok)
+el_flag = "yes" if "RELEASE_ELIGIBLE" in out else "no"
+g4_flag = "yes" if "gates_passed: 4" in out else "no"
 write("01_demo_validation.md", f"""# 01 Demo validation
 Date: {NOW}
 Objective: confirm `python -m thekey demo` reaches RELEASE_ELIGIBLE / 4 gates.
 Actions: `python -m thekey demo` in the dev checkout.
-Result: rc={rc}, RELEASE_ELIGIBLE={'yes' if 'RELEASE_ELIGIBLE' in out else 'no'}, gates_4={'yes' if 'gates_passed: 4' in out else 'no'}.
+Result: rc={rc}, RELEASE_ELIGIBLE={el_flag}, gates_4={g4_flag}.
 Decision: {'PASS' if demo_ok else 'FAIL'}
 Blockers: none (clean-clone + path-with-spaces already verified manually, see 06).
 """)
@@ -63,7 +70,8 @@ ci_lines = []
 rc_c, _, _ = run([sys.executable, "-m", "compileall", "-q", "src"])
 rc_t, out_t, _ = run([sys.executable, "-m", "pytest", "-q"])
 tests_ok = rc_t == 0
-ci_lines.append(f"compileall rc={rc_c}; pytest rc={rc_t} ({out_t.strip().splitlines()[-1] if out_t.strip() else ''})")
+tail_t = out_t.strip().splitlines()[-1] if out_t.strip() else ""
+ci_lines.append(f"compileall rc={rc_c}; pytest rc={rc_t} ({tail_t})")
 ci_ok = rc_c == 0 and rc_t == 0 and parity_ok
 results["ci"] = (0 if ci_ok else 1, ci_ok)
 write("04_ci_status.md", f"""# 04 CI status (local simulation)
@@ -78,7 +86,6 @@ Note: GitHub Actions will run the same on windows-latest/ubuntu-latest.
 """)
 
 # 5. Secret review (history + working tree)
-import tempfile as _tf
 _hist = _tf.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8")
 rc_h = subprocess.run(
     ["git", "log", "-p", "--all", "--", "*.py", "*.ps1", "*.md", "*.toml"],
@@ -92,7 +99,8 @@ _clean_lines = [
     if "review_token" not in ln and "derive_review_token" not in ln
 ]
 _clean_text = "\n".join(_clean_lines)
-hits = re.findall(r'(?i)(?<!review_)(api[_-]?key|secret|password)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}', _clean_text)
+_secret_pat = r'(?i)(?<!review_)(api[_-]?key|secret|password)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}'
+hits = re.findall(_secret_pat, _clean_text)
 hits += re.findall(r'(?i)(?<!review_)(token)\s*[=:]\s*["\']?[A-Za-z0-9_\-]{16,}', _clean_text)
 secret_ok = (len(hits) == 0)
 results["secret"] = (0 if secret_ok else 1, secret_ok)

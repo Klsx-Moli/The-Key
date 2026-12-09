@@ -10,7 +10,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageStat
 
-
 CANONICAL_SIZE = (1448, 1086)
 REGIONS = {
     "sidebar": (0, 48, 270, 1086),
@@ -114,7 +113,9 @@ def directed_edge_distances(source: np.ndarray, target: np.ndarray, maximum: int
     return distances
 
 
-def symmetric_edge_distances(reference: Image.Image, actual: Image.Image) -> tuple[float, float, int, int]:
+def symmetric_edge_distances(
+    reference: Image.Image, actual: Image.Image
+) -> tuple[float, float, int, int]:
     expected_edges = edge_mask(reference, threshold=32)
     actual_edges = edge_mask(actual, threshold=32)
     expected_to_actual = directed_edge_distances(expected_edges, actual_edges, maximum=8)
@@ -130,7 +131,11 @@ def symmetric_edge_distances(reference: Image.Image, actual: Image.Image) -> tup
     )
 
 
-def analyze_region(reference: Image.Image, actual: Image.Image, bounds: tuple[int, int, int, int]) -> dict:
+def analyze_region(
+    reference: Image.Image,
+    actual: Image.Image,
+    bounds: tuple[int, int, int, int],
+) -> dict:
     expected = reference.crop(bounds)
     observed = actual.crop(bounds)
     expected_rgb = np.asarray(expected, dtype=np.int16)
@@ -139,7 +144,9 @@ def analyze_region(reference: Image.Image, actual: Image.Image, bounds: tuple[in
     changed = np.max(channel_delta, axis=2) > THRESHOLDS["rgb_delta_threshold"]
     expected_gray = np.asarray(expected.convert("L"), dtype=np.uint8)
     observed_gray = np.asarray(observed.convert("L"), dtype=np.uint8)
-    p95, maximum, expected_edge_count, actual_edge_count = symmetric_edge_distances(expected, observed)
+    p95, maximum, expected_edge_count, actual_edge_count = symmetric_edge_distances(
+        expected, observed
+    )
     ssim = global_ssim(expected_gray, observed_gray)
     changed_percent = float(changed.mean() * 100.0)
     failures = []
@@ -154,7 +161,12 @@ def analyze_region(reference: Image.Image, actual: Image.Image, bounds: tuple[in
     diff = ImageChops.difference(expected, observed)
     mae = normalized_mae(diff)
     return {
-        "bounds": {"x": bounds[0], "y": bounds[1], "width": bounds[2] - bounds[0], "height": bounds[3] - bounds[1]},
+        "bounds": {
+            "x": bounds[0],
+            "y": bounds[1],
+            "width": bounds[2] - bounds[0],
+            "height": bounds[3] - bounds[1],
+        },
         "edge_distance_p95_px": round(p95, 3),
         "edge_distance_max_px": round(maximum, 3),
         "reference_edge_pixels": expected_edge_count,
@@ -232,7 +244,9 @@ def main() -> int:
     regions = {}
     for name, bounds in REGIONS.items():
         region = analyze_region(reference, actual, bounds)
-        region["artifacts"] = save_region_artifacts(args.output_dir, name, reference, actual, bounds, region)
+        region["artifacts"] = save_region_artifacts(
+            args.output_dir, name, reference, actual, bounds, region
+        )
         regions[name] = region
     all_regions_passed = all(region["passed"] for region in regions.values())
     full_diff = np.asarray(diff, dtype=np.uint8)
@@ -249,14 +263,19 @@ def main() -> int:
         "dimensions": {"width": reference.width, "height": reference.height, "dpi": 96},
         "thresholds": THRESHOLDS,
         "metric": {
-            "method": "Regional global-luminance SSIM, symmetric bounded Euclidean distance over sustained structural edges, and RGB channel delta",
+            "method": (
+                "Regional global-luminance SSIM, symmetric bounded Euclidean "
+                "distance over sustained structural edges, and RGB channel delta"
+            ),
             "mae": round(full_mae, 6),
             "similarity_percent": round((1.0 - full_mae) * 100.0, 3),
             "rgb_changed_percent": round(float(full_changed.mean() * 100.0), 3),
         },
         "regions": regions,
         "failed_regions": [name for name, result in regions.items() if not result["passed"]],
-        "gate_rule": "The complete interface passes only when every named region passes every threshold.",
+        "gate_rule": (
+            "The complete interface passes only when every named region passes every threshold."
+        ),
     }
     report_path = args.output_dir / "report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

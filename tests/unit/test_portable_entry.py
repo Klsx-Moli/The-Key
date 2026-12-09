@@ -80,7 +80,10 @@ def test_launcher_cards_keep_explicit_dark_contrast_when_disabled():
     source = LAUNCHER_PATH.read_text(encoding="utf-8")
 
     assert "Template = CreateCardTemplate()" in source
-    assert "disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false }" in source
+    expected_trigger = (
+        "disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false }"
+    )
+    assert expected_trigger in source
     assert "disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.68));" in source
     assert "Foreground = Theme.Brush(Theme.Text)" in source
     assert "Foreground = Theme.Brush(Theme.MutedText)" in source
@@ -137,7 +140,10 @@ def test_premium_launcher_uses_native_adaptive_layout_and_real_activity_state():
     assert "Copy-Item -LiteralPath $sourceCanonicalHeroDecor -Destination $packageRoot" in build
     assert "Copy-Item -LiteralPath $sourceCanonicalSidebarDecor -Destination $packageRoot" in build
     assert "Copy-Item -LiteralPath $sourceCanonicalKingModeDecor -Destination $packageRoot" in build
-    assert "Copy-Item -LiteralPath $sourceCanonicalCheckmateModeDecor -Destination $packageRoot" in build
+    expected_copy = (
+        "Copy-Item -LiteralPath $sourceCanonicalCheckmateModeDecor -Destination $packageRoot"
+    )
+    assert expected_copy in build
     assert "Copy-Item -LiteralPath $sourceIcon -Destination $packageRoot" in build
     assert "-Filter '__pycache__'" in build
     assert "SystemParameters.WorkArea" in launcher
@@ -218,7 +224,10 @@ def test_native_visual_verifier_captures_the_adaptive_dashboard():
 
     assert "NATIVE_RENDER_CAPTURED" in verifier
     assert "native canonical dashboard composition" in verifier
-    assert "the same native visual tree is rendered at the requested device-pixel density" in verifier
+    expected_density = (
+        "the same native visual tree is rendered at the requested device-pixel density"
+    )
+    assert expected_density in verifier
     assert "[ValidateSet(96, 120, 144, 192)]" in verifier
     assert "THEKEY_NATIVE_UI" not in verifier
 

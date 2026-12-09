@@ -1,9 +1,8 @@
 """End-to-end deterministic run tests (section 31: END-TO-END)."""
 
-import pytest
 
-from thekey.main import RunCoordinator
 from thekey.config import DEMO_APP_SOURCE
+from thekey.main import RunCoordinator
 
 
 def _full_positive():
@@ -44,7 +43,8 @@ def test_e2e_evidence_verify_passes():
     c, _ = _full_positive()
     from thekey.evidence import sha256_file
 
-    data = __import__("json").loads((c.run.dir / "artifact-hashes.json").read_text(encoding="utf-8"))
+    hashes_path = c.run.dir / "artifact-hashes.json"
+    data = __import__("json").loads(hashes_path.read_text(encoding="utf-8"))
     for name, expected in data["hashes"].items():
         p = c.run.dir / name
         assert sha256_file(p) == expected
