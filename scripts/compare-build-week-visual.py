@@ -10,7 +10,6 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageStat
 
-
 CANONICAL_SIZE = (1448, 1086)
 REGIONS = {
     "sidebar": (0, 48, 270, 1086),

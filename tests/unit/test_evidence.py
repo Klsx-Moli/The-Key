@@ -4,15 +4,14 @@ import json
 
 import pytest
 
+from thekey.config import RUNS_DIR
+from thekey.errors import InvalidEvidenceError
 from thekey.evidence import (
     EvidenceManager,
     EvidenceRecord,
     sha256_file,
-    sha256_text,
     verify_record_signature,
 )
-from thekey.errors import InvalidEvidenceError
-from thekey.config import RUNS_DIR
 from thekey.runs import RunManager
 
 

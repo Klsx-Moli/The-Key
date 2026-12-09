@@ -1,6 +1,5 @@
 """Run History tests (section 48: HISTORY)."""
 
-import json
 
 from thekey.config import RUNS_DIR
 from thekey.history import RunHistory, history_rebuild, history_verify
@@ -39,7 +38,6 @@ def test_legacy_run_indexing():
     _clean_history()
     # A 0.1.0-style run dir with manifest + decision, no project-profile.
     from thekey.runs import RunManager
-    from thekey.config import DEMO_APP_SOURCE
     rm = RunManager(RUNS_DIR)
     run = rm.create_run(__import__("thekey.runs", fromlist=["RunRequest"]).RunRequest(title="legacy"))
     # Minimal artifacts so history can derive something.
@@ -102,8 +100,8 @@ def test_corrupt_run_marked():
     c.decide()
     # Now corrupt: add a run dir with manifest but missing decision file while
     # decision.json references it (simulate by writing a bad decision path).
-    from thekey.runs import RunManager
     import thekey.runs as rn
+    from thekey.runs import RunManager
     rm = RunManager(RUNS_DIR)
     run = rm.create_run(rn.RunRequest(title="corrupt"))
     run.write_json("manifest.json", {"run_id": run.run_id, "schema_version": "1.0",

@@ -80,7 +80,8 @@ class EventStore:
         created_at = _utcnow()
         cur = self._conn.execute(
             """
-            INSERT INTO events (event_type, run_id, actor, prev_hash, body_hash, payload, created_at)
+            INSERT INTO events
+                (event_type, run_id, actor, prev_hash, body_hash, payload, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (event_type, run_id, actor, prev_hash, body_hash, body, created_at),
@@ -142,7 +143,13 @@ class EventStore:
             if prev != prev_expected:
                 breaks.append({"seq": seq, "expected_prev": prev_expected, "found_prev": prev})
             if _sha256_text(payload) != bhash:
-                breaks.append({"seq": seq, "expected_body_hash": _sha256_text(payload), "found_body_hash": bhash})
+                breaks.append(
+                    {
+                        "seq": seq,
+                        "expected_body_hash": _sha256_text(payload),
+                        "found_body_hash": bhash,
+                    }
+                )
             prev_expected = bhash
         return {
             "event_count": len(rows),

@@ -5,7 +5,11 @@ anything: every check is executed.
 """
 from __future__ import annotations
 
-import subprocess, sys, os, shutil, json, datetime, pathlib, tempfile, re
+import datetime
+import pathlib
+import re
+import subprocess
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]  # scripts/ci -> repo root
 EVID = ROOT / "release_evidence"
@@ -79,6 +83,7 @@ Note: GitHub Actions will run the same on windows-latest/ubuntu-latest.
 
 # 5. Secret review (history + working tree)
 import tempfile as _tf
+
 _hist = _tf.NamedTemporaryFile(mode="w", suffix=".txt", delete=False, encoding="utf-8")
 rc_h = subprocess.run(
     ["git", "log", "-p", "--all", "--", "*.py", "*.ps1", "*.md", "*.toml"],

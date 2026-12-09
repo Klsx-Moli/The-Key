@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-import pytest
-
 from scripts.ci.version_parity import (
     changelog_has_version,
     check,

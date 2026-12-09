@@ -23,13 +23,12 @@ import os
 import sys
 from pathlib import Path
 
+from .. import mimo_profile as mimo
 from ..config import (
     REAL_ROOT,
     THEKEY_DIR,
 )
 from ..main import RunCoordinator
-from .. import mimo_profile as mimo
-
 
 # Paths THEKEY must NEVER mutate (read-only historical framework).
 PROTECTED_ROOTS = [

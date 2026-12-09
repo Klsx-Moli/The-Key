@@ -2,12 +2,12 @@
 
 import pytest
 
-from thekey.output_validator import OutputValidator, parse_operator_turn
 from thekey.errors import (
     InvalidModelOutputError,
     OutputTruncatedError,
     StaleModelOutputError,
 )
+from thekey.output_validator import OutputValidator, parse_operator_turn
 
 
 def _good(state_version=1, state_hash="h", contract_hash="c", status="PASSED"):

@@ -1,9 +1,8 @@
 """End-to-end deterministic run tests (section 31: END-TO-END)."""
 
-import pytest
 
-from thekey.main import RunCoordinator
 from thekey.config import DEMO_APP_SOURCE
+from thekey.main import RunCoordinator
 
 
 def _full_positive():

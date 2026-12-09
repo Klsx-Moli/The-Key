@@ -17,11 +17,10 @@ import hashlib
 import hmac
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from .errors import InvalidEvidenceError, TheKeyError
+from .errors import InvalidEvidenceError
 from .io_atomic import atomic_write_json
 
 
