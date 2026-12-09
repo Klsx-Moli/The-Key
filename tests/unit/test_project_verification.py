@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -116,7 +117,11 @@ def test_dotnet_missing_runtime_reference_has_specific_diagnostic(tmp_path, monk
                 "index.js": "console.log('ok');\n",
                 "test.js": "process.exit(0);\n",
             },
-            ["npm.cmd", "run", "build", "--if-present"],
+            # The adapter picks the platform launcher explicitly: Windows needs
+            # the `.cmd` shim (npm resolves to a command script there), POSIX
+            # systems use the bare binary. The expectation must mirror that
+            # contract instead of hard-coding the Windows spelling.
+            [("npm.cmd" if os.name == "nt" else "npm"), "run", "build", "--if-present"],
         ),
         (
             "rust-app",
