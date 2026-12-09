@@ -14,11 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 from .config import RUNS_DIR
-from .errors import RecoveryBlockedError, TheKeyError
-from .state_machine import STATE_FILE, TRANSITIONS_FILE, StateMachine
+from .errors import RecoveryBlockedError
+from .state_machine import TRANSITIONS_FILE, StateMachine
 from .workspaces import WorkspaceManager
 
 
