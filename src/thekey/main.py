@@ -34,6 +34,7 @@ from .event_store import EventStore
 from .evidence import EvidenceManager, sha256_file
 from .gates import GateResult
 from .history import index_run as _history_index_run
+from .io_atomic import atomic_write_text
 from .models import (
     ActionContext,
     CheckmateReviewReceipt,
@@ -103,22 +104,34 @@ class RunCoordinator:
         path = self.run.dir / "plan.json"
         if not path.exists():
             return
-        data = json.loads(path.read_text(encoding="utf-8"))
-        self._plan = Plan(
-            run_id=data["run_id"],
-            title=data["title"],
-            problem=data["problem"],
-            risk=data["risk"],
-            change_size=data["change_size"],
-            operations=list(data.get("operations", [])),
-            approved=bool(data.get("approved", False)),
-        )
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self._plan = Plan(
+                run_id=data["run_id"],
+                title=data["title"],
+                problem=data["problem"],
+                risk=data["risk"],
+                change_size=data["change_size"],
+                operations=list(data.get("operations", [])),
+                approved=bool(data.get("approved", False)),
+            )
+        except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise TheKeyError(
+                f"Corrupted plan artifact {path.name}: {exc}",
+                code="CORRUPT_PLAN_ARTIFACT",
+            ) from exc
 
     def close(self) -> None:
         try:
             self._events.close()
         except Exception:
             pass
+
+    def __enter__(self) -> "RunCoordinator":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
     def _snapshot_policy(self) -> None:
         self.policy_engine.snapshot(self.policy, self.run.policy_snapshot_dir)
 
@@ -390,9 +403,7 @@ class RunCoordinator:
             res = executor.apply_operation(op, self._plan.to_dict())
             results.append(res)
         diff = executor.generate_diff(self.demo_source)
-        self._write_artifact("changes.diff", {"diff": diff})
-        # Ensure changes.diff exists as a raw file too (for evidence/hash checks).
-        (self.run.dir / "changes.diff").write_text(diff, encoding="utf-8")
+        atomic_write_text(self.run.dir / "changes.diff", diff)
         self._record_evidence(
             "EVID-EXEC", "command-result", "executor",
             "changes.diff", f"Applied {len(results)} operation(s) in workspace",
@@ -475,27 +486,53 @@ class RunCoordinator:
 
     def _detect_tampered_evidence(self) -> list[str]:
         """Verify on-disk sealed artifacts match the hashes recorded in their
-        evidence records. Only 'sealed' artifacts (never rewritten after
-        recording: changes.diff, baseline.json, approvals.json) are checked, so
-        that legitimately rewritten artifacts (plan.json, gates.json) do not
-        produce false positives. Returns the list of tampered artifacts."""
-        sealed = {"changes.diff", "baseline.json", "approvals.json"}
-        tampered = []
-        for ev_file in self.run.evidence_dir.glob("*.json"):
+        evidence records, failing closed if any evidence JSON is unreadable,
+        stripped of its hash, or if any mandatory sealed record/artifact was
+        deleted after execution."""
+        required_sealed = {
+            "EVID-BASELINE": "baseline.json",
+            "EVID-APPROVAL": "approvals.json",
+            "EVID-EXEC": "changes.diff",
+        }
+        sealed_artifacts = set(required_sealed.values())
+        tampered: list[str] = []
+        seen_evidence: dict[str, str] = {}
+
+        if not self.run.evidence_dir.is_dir():
+            return sorted(sealed_artifacts)
+
+        for ev_file in sorted(self.run.evidence_dir.glob("*.json")):
             try:
                 rec = json.loads(ev_file.read_text(encoding="utf-8"))
-            except Exception:
+            except (OSError, json.JSONDecodeError):
+                tampered.append(f"evidence/{ev_file.name}")
                 continue
+            if not isinstance(rec, dict):
+                tampered.append(f"evidence/{ev_file.name}")
+                continue
+            ev_id = rec.get("evidence_id")
             artifact = rec.get("artifact_path")
             recorded = rec.get("artifact_hash")
-            if not artifact or not recorded:
+            if isinstance(ev_id, str) and ev_id in required_sealed:
+                expected_artifact = required_sealed[ev_id]
+                if artifact != expected_artifact or not isinstance(recorded, str) or not recorded:
+                    tampered.append(f"evidence/{ev_file.name}")
+                    continue
+                seen_evidence[ev_id] = recorded
+            if not isinstance(artifact, str) or artifact not in sealed_artifacts:
                 continue
-            if artifact not in sealed:
+            if not isinstance(recorded, str) or not recorded:
+                tampered.append(artifact)
                 continue
             p = self.run.dir / artifact
-            if p.exists() and sha256_file(p) != recorded:
+            if not p.is_file() or sha256_file(p) != recorded:
                 tampered.append(artifact)
-        return tampered
+
+        for ev_id, expected_artifact in required_sealed.items():
+            if ev_id not in seen_evidence:
+                tampered.append(f"missing:{ev_id}:{expected_artifact}")
+
+        return list(dict.fromkeys(tampered))
 
     def _write_artifact_hashes(self) -> dict:
         names = ["plan.json", "approvals.json", "changes.diff", "gates.json",
@@ -570,6 +607,7 @@ class RunCoordinator:
             self.plan()
             self.approve_plan()
             # Neutralize the fix so the workspace remains defective.
+            assert self._plan is not None
             self._plan.operations = []
             self._write_artifact("plan.json", self._plan.to_dict())
             self.execute()

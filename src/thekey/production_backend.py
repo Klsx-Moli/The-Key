@@ -13,7 +13,7 @@ from .models import ActionContext, AuthorizationDecision
 
 
 class PolicyEngineProtocol(Protocol):
-    def authorize_action(self, request: Mapping[str, Any]) -> Mapping[str, Any]: ...
+    def authorize_action(self, request: dict[str, Any]) -> Mapping[str, Any]: ...
 
 
 def canonical_hash(value: Any) -> str:
