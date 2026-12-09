@@ -7,16 +7,14 @@ actual run artifacts. Corrupt runs are marked CORRUPT, never silently dropped.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .config import RUNS_DIR
-from .evidence import sha256_file
 
 HISTORY_PATH = RUNS_DIR / "history.jsonl"
 
@@ -113,7 +111,7 @@ def _derive_from_run(run_dir: Path) -> HistoryEntry | None:
     run_id = run_dir.name
     manifest = _read_json(run_dir / "manifest.json") or {}
     request = _read_json(run_dir / "request.json") or {}
-    plan = _read_json(run_dir / "plan.json")
+    _read_json(run_dir / "plan.json")
     approvals = _read_json(run_dir / "approvals.json")
     profile = _read_json(run_dir / "project-profile.json")
     decision = _read_json(run_dir / "decision.json")
