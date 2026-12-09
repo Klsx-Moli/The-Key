@@ -12,7 +12,6 @@ attacks a serious reviewer would try:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -67,7 +66,7 @@ def test_empty_plan_never_releases():
     coord._write_artifact("plan.json", plan.to_dict())
     coord.approve_plan()
     coord.execute()
-    results = coord.verify()
+    coord.verify()
     decision = coord.decide()
     # With no operations there is no fix -> the build/unit gate fails -> BLOCKED.
     assert decision.decision == "BLOCKED"

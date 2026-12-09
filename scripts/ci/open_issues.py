@@ -11,7 +11,12 @@ Reads each 01..08_*.md which has YAML-ish front matter:
 Requires `gh` authenticated (gh auth login / GH_TOKEN). Does NOT push code.
 """
 from __future__ import annotations
-import argparse, pathlib, re, subprocess, sys
+
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BACKLOG = ROOT / "release_evidence" / "backlog"

@@ -131,7 +131,7 @@ def gates_table(pdf):
         ("4. DOCUMENTATION", "Docs coherentes con el codigo", "Obligatorio"),
         ("Smoke (opcional)", "Solo BUILD + TESTS para iterar rapido", "LAUNCH_SMOKE_TEST"),
     ]
-    col1, col2, col3 = 38, 110, 0
+    col1, col2 = 38, 110
     pdf.set_font("Helvetica", "B", 9)
     pdf.set_fill_color(*ACCENT)
     pdf.set_text_color(255, 255, 255)

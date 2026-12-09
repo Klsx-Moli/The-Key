@@ -16,7 +16,7 @@ import pytest
 
 from thekey import decisions
 from thekey.adapters import npsc_adapter as npsc
-from thekey.mimo_profile import as_actor_context, CONTRACT
+from thekey.mimo_profile import as_actor_context
 
 SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "governance" / "schemas"
 
