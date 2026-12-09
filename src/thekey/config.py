@@ -1,10 +1,11 @@
 """Resolved repository paths and global constants.
 
 Two roots are distinguished:
-* REAL_ROOT  - the actual checkout (governance, schemas, prompts, source).
+* REAL_ROOT  - immutable assets in the checkout, frozen bundle or installed wheel.
               Read-only assets used at runtime; never mutated by runs.
 * RUNTIME_ROOT - where mutable run state lives (.thekey, runs/, workspaces/).
-              Defaults to REAL_ROOT but can be redirected via the
+              Defaults to the checkout for source runs or user state for
+              installed builds. It can be redirected via the
               THEKEY_REPO_ROOT env var (used by the test suite for
               deterministic, isolated state).
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import os
 import sys
+from importlib.metadata import distribution
 from pathlib import Path
 
 # Real checkout root (src/thekey/config.py -> parents[2] = repo root).  In the
@@ -22,10 +24,23 @@ from pathlib import Path
 # ``_internal`` directory, while the immutable governance assets live beside
 # the executable.  Resolve that layout explicitly without changing source-run
 # behavior.
+_package = Path(__file__).resolve().parent
+_source_layout = (
+    _package.parent.name == "src" and (_package.parents[1] / "pyproject.toml").is_file()
+)
 if getattr(sys, "frozen", False):
     REAL_ROOT = Path(sys.executable).resolve().parent
+elif _source_layout:
+    REAL_ROOT = _package.parents[1]
 else:
-    REAL_ROOT = Path(__file__).resolve().parents[2]
+    # RECORD paths describe the actual install scheme (venv, user or prefix).
+    # Never choose policy assets based on the working directory.
+    _dist = distribution("thekey-core-governed-run")
+    _marker = ("share", "thekey", "governance", "schemas", "policy.schema.json")
+    _schema = next((p for p in _dist.files or () if p.parts[-5:] == _marker), None)
+    if _schema is None:
+        raise RuntimeError("The installed THEKEY distribution is missing its policy schema")
+    REAL_ROOT = Path(_schema.locate()).resolve().parents[2]
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -40,11 +55,14 @@ def _env_path(name: str, default: Path) -> Path:
 # executable: an extracted package can already have a long path and Windows
 # would then reject otherwise valid project paths.  LocalApplicationData is a
 # persistent, user-writable and substantially shorter default.
-if getattr(sys, "frozen", False) and os.name == "nt":
+if (getattr(sys, "frozen", False) or not _source_layout) and os.name == "nt":
     _local_app_data = Path(
         os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
     )
     _default_runtime_root = _local_app_data / "THEKEY"
+elif not _source_layout and not getattr(sys, "frozen", False):
+    _state_dir = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    _default_runtime_root = _state_dir / "thekey"
 else:
     _default_runtime_root = REAL_ROOT
 RUNTIME_ROOT = _env_path("THEKEY_REPO_ROOT", _default_runtime_root)

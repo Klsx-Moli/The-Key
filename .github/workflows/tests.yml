@@ -35,6 +35,20 @@ jobs:
         shell: pwsh
         run: .\scripts\demo.ps1
 
+  wheel-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build distribution and collect its runtime dependencies
+        run: python -m pip wheel --wheel-dir "$RUNNER_TEMP/wheelhouse" .
+      - name: Exercise installed wheel from outside the checkout
+        run: python scripts/ci/wheel_smoke.py "$RUNNER_TEMP/wheelhouse"
+
   docs-gates:
     runs-on: ubuntu-latest
     steps:
