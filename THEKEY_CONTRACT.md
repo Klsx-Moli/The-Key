@@ -36,7 +36,8 @@ to analyze, build, test, and improve the project.
 5. **No arbitrary shell. No external API.** The coordinator runs a closed
    set of safe operations. No model-generated command is ever executed.
 6. **Every run is auditable.** `thekey history verify` + `thekey evidence
-   verify` reconstruct integrity from on-disk artifacts, not from memory.
+   verify --run-id <RUN_ID>` reconstruct integrity from on-disk artifacts, not
+   from memory.
 
 ## The actors
 
@@ -51,10 +52,14 @@ to analyze, build, test, and improve the project.
 
 ## Quick start
 
-    pip install -e ".[dev]"
-    python -m thekey demo          # deterministic plan progression; governed dispatch
-    python -m thekey-mimo          # autonomous MiMo launcher (no prompts)
-    python -m thekey history verify
+```bash
+python -m pip install -e ".[dev]"
+python -m thekey demo                          # deterministic plan progression; governed dispatch
+python -m thekey.launchers.mimo_launcher       # autonomous MiMo module entry point (no prompts)
+thekey-mimo                                    # installed console script equivalent
+python -m thekey history verify                # verify run-history index against on-disk runs
+python -m thekey evidence verify --run-id <RUN_ID>
+```
 
 ## Why it is safe to automate
 
@@ -62,5 +67,8 @@ Because the gates are *mandatory and deterministic*: a failed build or failed
 unit-test blocks the release with a stable exit code. The automation cannot
 "decide to skip" a gate — the engine has no branch for that.
 
-See `governance/` for the policy-as-code schemas and `src/thekey/` for the
-implementation.
+See [governance/](governance/) for the policy-as-code schemas, [phases/](phases/)
+for the phase contracts, [GOVERNANCE.md](GOVERNANCE.md) for control/execution
+plane separation, [THREAT_MODEL.md](THREAT_MODEL.md) and
+[SECURITY.md](SECURITY.md) for security boundaries, and
+[src/thekey/](src/thekey/) for the implementation.
