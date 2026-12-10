@@ -17,8 +17,10 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import subprocess
 from pathlib import Path
 
+from .actions import redact_sensitive_text, sanitize_subprocess_env
 from .config import REAL_ROOT, RUNS_DIR, THEKEY_DIR, WORKSPACES_DIR
 from .errors import InvalidArgumentsError
 from .project_models import ProjectInspection, compute_tree_hash
@@ -69,9 +71,9 @@ def _is_reparse_point(path: Path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    if hasattr(st, "st_file_attributes"):
-        return bool(st.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-    return False
+    file_attrs = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(file_attrs & reparse_flag)
 
 
 def _is_symlink(path: Path) -> bool:
@@ -103,12 +105,21 @@ class ProjectLoader:
     # -- validation -----------------------------------------------------
     def resolve_source(self, source: str | Path) -> Path:
         """Resolve, validate, and authorize the source path (read-only)."""
-        src = Path(source).expanduser()
-        if not src.exists():
+        raw_src = Path(source).expanduser()
+        # Check symlink/reparse point BEFORE .resolve() dereferences it.
+        if _is_symlink(raw_src) or _is_reparse_point(raw_src):
+            raise InvalidArgumentsError(
+                f"Source root is an unsafe link/reparse point: {source}"
+            )
+        if not raw_src.exists():
             raise InvalidArgumentsError(f"Source path does not exist: {source}")
-        if not src.is_dir():
+        if not raw_src.is_dir():
             raise InvalidArgumentsError(f"Source is not a directory: {source}")
-        src = src.resolve()
+        src = raw_src.resolve()
+        if _is_symlink(src) or _is_reparse_point(src):
+            raise InvalidArgumentsError(
+                f"Source root is an unsafe link/reparse point: {source}"
+            )
 
         # Reject source inside the engine's own runtime dirs.
         for bad in (RUNS_DIR.resolve(), WORKSPACES_DIR.resolve(), THEKEY_DIR.resolve()):
@@ -118,8 +129,13 @@ class ProjectLoader:
                 )
         # Reject source equal to or inside the protected repo root itself being
         # used as a mission target (the engine dir is not a user project).
-        if _path_is_inside(src, REAL_ROOT.resolve()):
-            rel = src.relative_to(REAL_ROOT.resolve())
+        real_root_resolved = REAL_ROOT.resolve()
+        if src == real_root_resolved:
+            raise InvalidArgumentsError(
+                "Source points at THEKEY's own protected tree; refusing."
+            )
+        if _path_is_inside(src, real_root_resolved):
+            rel = src.relative_to(real_root_resolved)
             top = str(rel).split(os.sep)[0]
             # Engine's own protected source/governance trees are never a user
             # project. Sample projects under tests/fixtures/ ARE allowed.
@@ -134,11 +150,6 @@ class ProjectLoader:
                         "Source points at THEKEY's own protected tree; refusing."
                     )
 
-        # Reject unsafe links on the resolved root.
-        if _is_symlink(src) or _is_reparse_point(src):
-            raise InvalidArgumentsError(
-                f"Source root is an unsafe link/reparse point: {source}"
-            )
         return src
 
     # -- scan -----------------------------------------------------------
@@ -164,19 +175,25 @@ class ProjectLoader:
         # Git status (read-only).
         self._record_git(root, insp)
 
-        for dirpath, dirnames, filenames in os.walk(root):
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             cur = Path(dirpath)
             # Exclude generated dirs in-place (prune descent).
             pruned = []
             for d in list(dirnames):
                 low = d.lower()
+                child = cur / d
+                is_sym = _is_symlink(child)
+                is_rep = _is_reparse_point(child)
+                if is_sym or is_rep:
+                    rel_dir = str(child.relative_to(root))
+                    if is_sym:
+                        insp.symlink_findings.append(rel_dir)
+                    else:
+                        insp.reparse_findings.append(rel_dir)
+                    # Do not descend into unsafe links even if named like an excluded dir.
+                    continue
                 if low in excluded_dirs:
                     excluded_dir_count += 1
-                    continue
-                child = cur / d
-                if _is_symlink(child) or _is_reparse_point(child):
-                    insp.symlink_findings.append(str(child.relative_to(root)))
-                    # Do not descend into unsafe links.
                     continue
                 pruned.append(d)
             dirnames[:] = pruned
@@ -195,14 +212,24 @@ class ProjectLoader:
                 fpath = cur / fname
                 rel = str(fpath.relative_to(root))
                 # Skip unsafe links / reparse points.
-                if _is_symlink(fpath) or _is_reparse_point(fpath):
-                    insp.symlink_findings.append(rel)
+                is_sym = _is_symlink(fpath)
+                is_rep = _is_reparse_point(fpath)
+                if is_sym or is_rep:
+                    if is_sym:
+                        insp.symlink_findings.append(rel)
+                    else:
+                        insp.reparse_findings.append(rel)
                     continue
                 try:
-                    size = fpath.stat().st_size
-                except OSError:
+                    resolved_fpath = fpath.resolve()
+                    resolved_fpath.relative_to(root)
+                    st = os.lstat(fpath)
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    size = st.st_size
+                except (OSError, ValueError):
                     continue
-                rec = {"path": rel, "size": size, "ext": fpath.suffix}
+                rec: dict[str, object] = {"path": rel, "size": size, "ext": fpath.suffix}
                 # Binary detection by NUL byte in head (does NOT load full file).
                 if self._looks_binary(fpath):
                     insp.binary_files.append(rel)
@@ -258,24 +285,62 @@ class ProjectLoader:
 
     def _record_git(self, root: Path, insp: ProjectInspection) -> None:
         git_dir = root / ".git"
+        if _is_symlink(git_dir) or _is_reparse_point(git_dir):
+            if _is_symlink(git_dir):
+                insp.symlink_findings.append(".git")
+            else:
+                insp.reparse_findings.append(".git")
+            insp.warnings.append("unsafe link on .git ignored")
+            insp.git_detected = False
+            return
         if not git_dir.exists():
             insp.git_detected = False
             return
         insp.git_detected = True
-        import subprocess
 
+        git_env = sanitize_subprocess_env(
+            extra_env={
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_OPTIONAL_LOCKS": "0",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CEILING_DIRECTORIES": str(root.parent),
+            }
+        )
+        git_base = [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=",
+        ]
         try:
             head = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=30,
+                [*git_base, "rev-parse", "--verify", "HEAD", "--"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=git_env,
             )
-            insp.git_head = head.stdout.strip() or None
+            insp.git_head = head.stdout.strip() if head.returncode == 0 else None
+            if not insp.git_head:
+                insp.git_head = None
             status = subprocess.run(
-                ["git", "-C", str(root), "status", "--porcelain"],
-                capture_output=True, text=True, timeout=30,
+                [*git_base, "status", "--porcelain", "--"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env=git_env,
             )
-            insp.git_status_text = status.stdout
-            insp.git_dirty = bool(status.stdout.strip())
+            if status.returncode == 0:
+                insp.git_status_text = redact_sensitive_text(status.stdout)
+                insp.git_dirty = bool(status.stdout.strip())
+            else:
+                insp.git_status_text = ""
+                insp.git_dirty = False
+                insp.warnings.append("git status returned non-zero")
         except Exception:
             insp.warnings.append("git status could not be read")
             insp.git_detected = True

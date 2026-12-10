@@ -9,15 +9,15 @@ engine is the deterministic evaluator.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-from .config import DEFAULT_POLICY_FILE
-from .errors import GateFailureError
-from .gates import GateResult, GateRunner
-from .policies import Policy, PolicyEngine
+from .gates import GateResult
+from .policies import Policy
 
 
 @dataclass
@@ -74,24 +74,58 @@ def derive_review_token(
     return "rt-" + hashlib.sha256(material.encode("utf-8")).hexdigest()[:48]
 
 
-def verify_review_token(decision: dict) -> bool:
-    """Recompute the review token from the decision body and compare.
+def verify_review_token(decision: dict[str, Any]) -> bool:
+    """Recompute the review token from the decision body and compare safely.
 
-    A tampered or forged decision.json (altered gates, plan hash, identity)
-    will not reproduce the recorded token -> returns False.
+    Uses constant-time comparison (``hmac.compare_digest``), enforces strict
+    input types, and rejects forged ``RELEASE_ELIGIBLE`` statuses when any gate
+    failed, zero gates were evaluated, or required evidence is missing.
     """
-    try:
-        token = derive_review_token(
-            decision["run_id"],
-            decision["policy_id"],
-            decision["approver_identity"],
-            sum(1 for g in decision.get("gates", []) if g.get("passed")),
-            len(decision.get("gates", [])),
-            decision.get("approved_plan_hash", ""),
-        )
-    except (KeyError, TypeError):
+    if not isinstance(decision, dict):
         return False
-    return token == decision.get("review_token")
+    run_id = decision.get("run_id")
+    policy_id = decision.get("policy_id")
+    approver_identity = decision.get("approver_identity")
+    approved_plan_hash = decision.get("approved_plan_hash", "")
+    stored_token = decision.get("review_token")
+    gates = decision.get("gates", [])
+
+    if not (
+        isinstance(run_id, str)
+        and isinstance(policy_id, str)
+        and isinstance(approver_identity, str)
+        and isinstance(approved_plan_hash, str)
+        and isinstance(stored_token, str)
+        and isinstance(gates, list)
+    ):
+        return False
+    if any(not isinstance(g, dict) for g in gates):
+        return False
+
+    gates_passed = sum(1 for g in gates if g.get("passed") is True)
+    gates_total = len(gates)
+
+    if "evidence_missing" in decision and not isinstance(decision["evidence_missing"], list):
+        return False
+    if "decision" in decision:
+        verdict = decision["decision"]
+        if verdict not in {"RELEASE_ELIGIBLE", "BLOCKED"}:
+            return False
+        if verdict == "RELEASE_ELIGIBLE":
+            if gates_total == 0 or gates_passed != gates_total:
+                return False
+            if decision.get("evidence_missing"):
+                return False
+
+    token = derive_review_token(
+        run_id,
+        policy_id,
+        approver_identity,
+        gates_passed,
+        gates_total,
+        approved_plan_hash,
+    )
+    return hmac.compare_digest(token.encode("utf-8"), stored_token.encode("utf-8"))
 
 
 class DecisionEngine:
