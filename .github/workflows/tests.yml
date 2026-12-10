@@ -6,11 +6,21 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   windows:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -21,7 +31,9 @@ jobs:
         shell: pwsh
         run: |
           python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .venv/Scripts/python -m pip install -q -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile all sources
         shell: pwsh
@@ -35,10 +47,44 @@ jobs:
         shell: pwsh
         run: .\scripts\demo.ps1
 
-  docs-gates:
+  linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Create virtual environment and install (editable, no dev extras)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -q -e .
+
+      - name: Compile all sources
+        run: .venv/bin/python -m compileall src
+
+      - name: Run core tests
+        run: .venv/bin/python -m pytest -q
+
+      - name: Demo must reach RELEASE_ELIGIBLE (Linux contract)
+        run: .venv/bin/python -m thekey demo
+
+  docs-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -56,23 +102,38 @@ jobs:
 
   secret-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
       - name: Limited regex secret scan (verifiable equivalent)
-        # NOTE: enable GitHub Secret Scanning / Push Protection in the private
+        # NOTE: enable GitHub Secret Scanning / Push Protection in the
         # repo settings for a real, maintained control. See SECURITY.md.
         run: |
           set -euo pipefail
-          # Limited regex scan. PCRE (-P) for the lookbehind; filter our own
-          # review_token infrastructure (deterministic evidence, not a secret).
-          if grep -rniP '(?<!review_)(api[_-]?key|secret|password|token)\s*[=:]\s*["'"'"'][A-Za-z0-9_\-]{16,}["'"'"']' \
-             --include='*.py' --include='*.ps1' --include='*.md' --include='*.toml' \
-             --exclude-dir=.git --exclude-dir=.venv --exclude-dir=tests . \
-             | grep -vi review_token ; then
-            echo "Potential secret-like string found. Review before publishing."
+          # PCRE (-P) with per-match output (-o) so benign tokens on long/minified
+          # lines cannot mask co-located secrets; never echo matched secret values.
+          matches="$(
+            grep -rniPo '(?<!review_)(api[_-]?key|secret|password|token)\\?["'"'"']?\s*[=:]\s*\\?["'"'"'][A-Za-z0-9_\-\.\[\]+/=]{16,}\\?["'"'"']' \
+              --include='*.py' --include='*.ps1' --include='*.md' --include='*.toml' \
+              --include='*.json' --include='*.yaml' --include='*.yml' --include='*.html' \
+              --include='*.cs' --include='*.txt' \
+              --exclude-dir=.git --exclude-dir=.venv --exclude-dir=.thekey \
+              --exclude-dir=runs --exclude-dir=workspaces --exclude-dir=tests . \
+              | grep -viE '(\[REDACTED|review_token|hashes\.json|BASELINE\.json|decision\.json)' \
+              || true
+          )"
+          if [ -n "$matches" ]; then
+            echo "Potential secret-like string found. Review before publishing:"
+            printf '%s\n' "$matches" | cut -d: -f1,2 | sed 's/^/  - /'
             exit 1
           fi
           echo "Regex secret scan: no candidate secrets found."
