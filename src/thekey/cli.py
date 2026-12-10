@@ -71,7 +71,7 @@ def _print(obj, as_json: bool) -> None:
 
 def _fail(err: TheKeyError) -> int:
     sys.stderr.write(f"error: [{err.code}] {err.detail}\n")
-    return EXIT_CODES.get(err.code, 1)
+    return EXIT_CODES.get(err.code, err.exit_code)
 
 
 def _coordinator_for(run_id: str | None) -> RunCoordinator:
@@ -135,83 +135,114 @@ def cmd_run_status(args) -> int:
 
 def cmd_evidence_verify(args) -> int:
     coord = _coordinator_for(args.run_id)
-    # Verify hashes of principal artifacts and the state chain.
-    hashes_path = coord.run.dir / "artifact-hashes.json"
-    if not hashes_path.exists():
-        err = InvalidEvidenceError("artifact-hashes.json missing")
-        sys.stderr.write(f"error: [{err.code}] {err.detail}\n")
-        return EXIT_CODES["INVALID_EVIDENCE"]
-    data = json.loads(hashes_path.read_text(encoding="utf-8"))
-    mismatches = []
-    for name, expected in data["hashes"].items():
-        p = coord.run.dir / name
-        if not p.exists():
-            mismatches.append((name, "MISSING"))
-            continue
+    try:
+        # Verify hashes of principal artifacts and the state chain.
+        hashes_path = coord.run.dir / "artifact-hashes.json"
+        if not hashes_path.exists():
+            err = InvalidEvidenceError("artifact-hashes.json missing")
+            sys.stderr.write(f"error: [{err.code}] {err.detail}\n")
+            return EXIT_CODES["INVALID_EVIDENCE"]
+        try:
+            data = json.loads(hashes_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            err = InvalidEvidenceError("artifact-hashes.json corrupted")
+            sys.stderr.write(f"error: [{err.code}] {err.detail}\n")
+            return EXIT_CODES["INVALID_EVIDENCE"]
+        hashes = data.get("hashes") if isinstance(data, dict) else None
+        if not isinstance(hashes, dict) or not hashes:
+            err = InvalidEvidenceError("artifact-hashes.json missing or empty hashes map")
+            sys.stderr.write(f"error: [{err.code}] {err.detail}\n")
+            return EXIT_CODES["INVALID_EVIDENCE"]
         from .evidence import sha256_file
 
-        actual = sha256_file(p)
-        if actual != expected:
-            mismatches.append((name, "TAMPERED"))
-    ok = not mismatches
-    _print({
-        "run_id": coord.run.run_id,
-        "evidence_ok": ok,
-        "mismatches": [{"artifact": n, "status": s} for n, s in mismatches],
-    }, args.json)
-    return 0 if ok else EXIT_CODES["INVALID_EVIDENCE"]
+        run_root = coord.run.dir.resolve()
+        mismatches = []
+        for name, expected in hashes.items():
+            if not isinstance(name, str) or not name or not isinstance(expected, str):
+                mismatches.append((str(name), "TAMPERED"))
+                continue
+            p = (coord.run.dir / name).resolve()
+            if not p.is_relative_to(run_root):
+                mismatches.append((name, "TAMPERED"))
+                continue
+            if not p.is_file():
+                mismatches.append((name, "MISSING"))
+                continue
+            actual = sha256_file(p)
+            if actual != expected:
+                mismatches.append((name, "TAMPERED"))
+        if (coord.run.dir / "state.json").exists():
+            try:
+                coord.sm.load()
+            except TheKeyError:
+                mismatches.append(("state.json", "TAMPERED"))
+        ok = not mismatches
+        _print({
+            "run_id": coord.run.run_id,
+            "evidence_ok": ok,
+            "mismatches": [{"artifact": n, "status": s} for n, s in mismatches],
+        }, args.json)
+        return 0 if ok else EXIT_CODES["INVALID_EVIDENCE"]
+    finally:
+        coord.close()
 
 
 def cmd_demo(args) -> int:
     if args.blocked:
         coord = _coordinator_for(None)
-        coord.create("Blocked demo", f"mode={args.blocked_mode}")
-        decision = coord.run_blocked(args.blocked_mode)
-        _print({
-            "run_id": coord.run.run_id,
-            "mode": args.blocked_mode,
-            "decision": decision.decision,
-            "reason": decision.reason,
-        }, args.json)
-        if decision.decision == "RELEASE_ELIGIBLE":
-            return 0
-        # Map invalid-policy blocked runs to the dedicated exit code.
-        if args.blocked_mode == "invalid_policy":
-            return EXIT_CODES["INVALID_POLICY"]
-        return EXIT_CODES["GATE_FAILURE"]
+        try:
+            coord.create("Blocked demo", f"mode={args.blocked_mode}")
+            decision = coord.run_blocked(args.blocked_mode)
+            _print({
+                "run_id": coord.run.run_id,
+                "mode": args.blocked_mode,
+                "decision": decision.decision,
+                "reason": decision.reason,
+            }, args.json)
+            if decision.decision == "RELEASE_ELIGIBLE":
+                return 0
+            # Map invalid-policy blocked runs to the dedicated exit code.
+            if args.blocked_mode == "invalid_policy":
+                return EXIT_CODES["INVALID_POLICY"]
+            return EXIT_CODES["GATE_FAILURE"]
+        finally:
+            coord.close()
     # Positive canonical demo.
     coord = _coordinator_for(None)
-    coord.create("Canonical governed demo", "Fix calculator.add")
-    coord.baseline()
-    coord.plan()
-    coord.approve_plan()
-    coord.execute()
-    results = coord.verify()
-    decision = coord.decide()
-    # Evidence verify.
-    from .evidence import sha256_file
+    try:
+        coord.create("Canonical governed demo", "Fix calculator.add")
+        coord.baseline()
+        coord.plan()
+        coord.approve_plan()
+        coord.execute()
+        results = coord.verify()
+        decision = coord.decide()
+        # Evidence verify.
+        from .evidence import sha256_file
 
-    hashes_path = coord.run.dir / "artifact-hashes.json"
-    data = json.loads(hashes_path.read_text(encoding="utf-8"))
-    mismatches = []
-    for name, expected in data["hashes"].items():
-        p = coord.run.dir / name
-        if p.exists() and sha256_file(p) != expected:
-            mismatches.append(name)
-    out = {
-        "run_id": coord.run.run_id,
-        "state": coord.sm.load().run_state,
-        "decision": decision.decision,
-        "gates_passed": sum(r.passed for r in results),
-        "gates_total": len(results),
-        "evidence_mismatches": mismatches,
-        "workspace": str(WORKSPACES_DIR / coord.run.run_id),
-        "run_path": str(coord.run.dir),
-    }
-    _print(out, args.json)
-    if decision.decision != "RELEASE_ELIGIBLE" or mismatches:
-        return EXIT_CODES["GATE_FAILURE"]
-    return 0
+        hashes_path = coord.run.dir / "artifact-hashes.json"
+        data = json.loads(hashes_path.read_text(encoding="utf-8"))
+        mismatches = []
+        for name, expected in data["hashes"].items():
+            p = coord.run.dir / name
+            if not p.exists() or sha256_file(p) != expected:
+                mismatches.append(name)
+        out = {
+            "run_id": coord.run.run_id,
+            "state": coord.sm.load().run_state,
+            "decision": decision.decision,
+            "gates_passed": sum(r.passed for r in results),
+            "gates_total": len(results),
+            "evidence_mismatches": mismatches,
+            "workspace": str(WORKSPACES_DIR / coord.run.run_id),
+            "run_path": str(coord.run.dir),
+        }
+        _print(out, args.json)
+        if decision.decision != "RELEASE_ELIGIBLE" or mismatches:
+            return EXIT_CODES["GATE_FAILURE"]
+        return 0
+    finally:
+        coord.close()
 
 
 def cmd_judge_mode(args) -> int:
@@ -596,6 +627,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except TheKeyError as err:
         return _fail(err)
+    except AuthorizationDeniedError as err:
+        sys.stderr.write(f"error: [{err.reason_code}] authorization denied\n")
+        return EXIT_CODES["UNAUTHORIZED_PATH"]
     except FileNotFoundError as err:
         sys.stderr.write(f"error: file not found: {err}\n")
         return EXIT_CODES["GENERAL_ERROR"]

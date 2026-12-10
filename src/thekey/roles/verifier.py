@@ -47,11 +47,15 @@ class Verifier:
         """Issue a real pre-action CHECKMATE receipt for the bounded demo plan."""
         operations = plan.get("operations") if isinstance(plan, dict) else None
         safe = bool(
-            operations
+            isinstance(operations, list)
+            and operations
             and plan.get("run_id") == self.run_id
+            and isinstance(plan_sha256, str)
+            and len(plan_sha256) == 64
             and plan_sha256 != "0" * 64
             and all(
-                op.get("action_id") in {"REPLACE_EXACT_TEXT", "CREATE_DECLARED_FILE"}
+                isinstance(op, dict)
+                and op.get("action_id") in {"REPLACE_EXACT_TEXT", "CREATE_DECLARED_FILE"}
                 for op in operations
             )
         )

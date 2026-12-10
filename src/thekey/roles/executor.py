@@ -26,7 +26,7 @@ class Executor:
         self.action_context = action_context
 
     def _assert_approved(self, plan: dict) -> None:
-        if not plan.get("approved"):
+        if not isinstance(plan, dict) or not plan.get("approved"):
             raise IncompatibleRunStateError(
                 "Executor requires an approved plan", code="INCOMPATIBLE_RUN_STATE"
             )
@@ -67,27 +67,63 @@ class Executor:
 
     def apply_operation(self, operation: dict, plan: dict) -> dict:
         self._assert_approved(plan)
-        # Operation must be in the approved plan.
-        approved_ids = {op["op_id"] for op in plan.get("operations", [])}
-        if operation.get("op_id") not in approved_ids:
+        if not isinstance(operation, dict):
             raise UnauthorizedActionError(
-                f"Operation {operation.get('op_id')!r} not in approved plan",
+                "Operation must be a mapping", code="UNAUTHORIZED_ACTION"
+            )
+        # Operation must be in the approved plan and match its action + target binding.
+        approved_ops: dict[str, dict] = {}
+        for item in plan.get("operations", []):
+            if isinstance(item, dict):
+                item_id = item.get("op_id")
+                if isinstance(item_id, str) and item_id:
+                    approved_ops[item_id] = item
+        op_id = operation.get("op_id")
+        if not isinstance(op_id, str) or not op_id or op_id not in approved_ops:
+            raise UnauthorizedActionError(
+                f"Operation {op_id!r} not in approved plan",
                 code="UNAUTHORIZED_ACTION",
             )
+        approved_op = approved_ops[op_id]
         action_id = operation.get("action_id")
+        if (
+            not isinstance(action_id, str)
+            or not action_id
+            or action_id != approved_op.get("action_id")
+        ):
+            raise UnauthorizedActionError(
+                f"Operation {op_id!r} action mismatch: {action_id!r}",
+                code="UNAUTHORIZED_ACTION",
+            )
         target_id = operation.get("target_id")
+        if not isinstance(target_id, str) or not target_id:
+            raise TheKeyError(f"Unknown target id: {target_id!r}", code="UNKNOWN_TARGET")
+        if target_id != approved_op.get("target_id"):
+            raise UnauthorizedActionError(
+                f"Operation {op_id!r} target mismatch: {target_id!r}",
+                code="UNAUTHORIZED_ACTION",
+            )
         # Map declared target id -> workspace relative path.
         ws_relative = {
             "DEMO_CALCULATOR": "src/demo_app/calculator.py",
         }.get(target_id)
         if ws_relative is None:
             raise TheKeyError(f"Unknown target id: {target_id!r}", code="UNKNOWN_TARGET")
-        params = dict(operation.get("parameters", {}))
-        params.setdefault("target_id", ws_relative)
+        raw_params = operation.get("parameters", {})
+        if not isinstance(raw_params, dict):
+            raise TheKeyError("Operation parameters must be a mapping", code="INVALID_ARGUMENTS")
+        params = dict(raw_params)
+        params["target_id"] = ws_relative
         if action_id == "REPLACE_EXACT_TEXT":
-            params["target_id"] = ws_relative
-            params["expected"] = operation["expected"]
-            params["replacement"] = operation["replacement"]
+            expected = operation.get("expected")
+            replacement = operation.get("replacement")
+            if not isinstance(expected, str) or not expected or not isinstance(replacement, str):
+                raise TheKeyError(
+                    "REPLACE_EXACT_TEXT requires non-empty expected and string replacement",
+                    code="INVALID_ARGUMENTS",
+                )
+            params["expected"] = expected
+            params["replacement"] = replacement
         result = dispatch(
             action_id,
             self.run_id,

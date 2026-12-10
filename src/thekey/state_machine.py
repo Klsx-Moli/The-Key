@@ -204,12 +204,31 @@ class StateMachine:
             snap.updated_at = _utcnow()
             snap.current_state_hash = snap.recompute_hash()
             return snap
-        data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+            raise TheKeyError(
+                "Corrupted state file", code="STATE_INTEGRITY_FAILURE"
+            ) from exc
+        if not isinstance(data, dict):
+            raise TheKeyError(
+                "Persisted state must be a JSON object", code="STATE_INTEGRITY_FAILURE"
+            )
         snapshot = StateSnapshot.from_dict(data)
+        if (
+            not isinstance(snapshot.state_version, int)
+            or isinstance(snapshot.state_version, bool)
+            or snapshot.state_version < 1
+            or not isinstance(snapshot.blockers, list)
+        ):
+            raise TheKeyError(
+                "Malformed persisted state fields", code="STATE_INTEGRITY_FAILURE"
+            )
         if snapshot.run_state not in STATES:
             raise TheKeyError("Unknown persisted run state", code="STATE_INTEGRITY_FAILURE")
         if (
-            not snapshot.current_state_hash
+            not isinstance(snapshot.current_state_hash, str)
+            or not snapshot.current_state_hash
             or snapshot.recompute_hash() != snapshot.current_state_hash
         ):
             raise TheKeyError("Persisted state hash mismatch", code="STATE_INTEGRITY_FAILURE")
@@ -218,13 +237,35 @@ class StateMachine:
     def _load_seq(self) -> None:
         if self.transitions_file.exists():
             last = None
-            for line in self.transitions_file.read_text(encoding="utf-8").splitlines():
+            try:
+                raw_lines = self.transitions_file.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError) as exc:
+                raise TheKeyError(
+                    "Corrupted transition log", code="STATE_INTEGRITY_FAILURE"
+                ) from exc
+            for line in raw_lines:
                 line = line.strip()
                 if not line:
                     continue
-                last = json.loads(line)
+                try:
+                    parsed = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise TheKeyError(
+                        "Corrupted transition log", code="STATE_INTEGRITY_FAILURE"
+                    ) from exc
+                if not isinstance(parsed, dict):
+                    raise TheKeyError(
+                        "Transition record must be a JSON object",
+                        code="STATE_INTEGRITY_FAILURE",
+                    )
+                last = parsed
             if last and "sequence" in last:
-                self._seq = int(last["sequence"])
+                seq = last["sequence"]
+                if isinstance(seq, bool) or not isinstance(seq, int):
+                    raise TheKeyError(
+                        "Invalid transition sequence", code="STATE_INTEGRITY_FAILURE"
+                    )
+                self._seq = seq
 
     # ---- validate ------------------------------------------------------
     def validate_transition(
@@ -267,7 +308,13 @@ class StateMachine:
 
         Raises InvalidTransitionError if illegal. Never leaves a partial write.
         """
+        if not isinstance(run_id, str) or not run_id:
+            raise InvalidTransitionError("run_id must be a non-empty string")
         current = self.load()
+        if current.run_id and current.run_id != run_id:
+            raise InvalidTransitionError(
+                f"Run id mismatch: {run_id!r} != {current.run_id!r}"
+            )
         from_state = current.run_state
         self.validate_transition(
             from_state, to_state, role, current.phase_contract_hash, current
@@ -351,9 +398,22 @@ class StateMachine:
     def update_fields(self, **fields) -> StateSnapshot:
         """Apply non-transition field updates atomically (e.g. active_phase)."""
         current = self.load()
+        known_fields = set(StateSnapshot.__dataclass_fields__)
+        protected_fields = {
+            "state_version",
+            "previous_state_hash",
+            "current_state_hash",
+            "updated_at",
+        }
         for k, v in fields.items():
-            if not hasattr(current, k):
+            if k not in known_fields:
                 raise TheKeyError(f"Unknown state field: {k}", code="INVALID_STATE_FIELD")
+            if k == "run_state":
+                raise InvalidTransitionError(
+                    "Cannot mutate run_state via update_fields; use apply_transition"
+                )
+            if k in protected_fields or (k == "run_id" and current.run_id and v != current.run_id):
+                raise TheKeyError(f"Protected state field: {k}", code="INVALID_STATE_FIELD")
             setattr(current, k, v)
         current.state_version += 1
         current.previous_state_hash = current.current_state_hash
@@ -370,11 +430,25 @@ class StateMachine:
     def recent_events(self, limit: int = 3) -> list[dict]:
         """Deterministically derive recent validated events from the history
         log (NOT from chat history)."""
-        if not self.history_file.exists():
+        if limit <= 0 or not self.history_file.exists():
             return []
-        lines = [
-            json.loads(line)
-            for line in self.history_file.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
+        try:
+            raw_lines = self.history_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise TheKeyError("Corrupted history log", code="STATE_INTEGRITY_FAILURE") from exc
+        lines: list[dict] = []
+        for line in raw_lines:
+            if not line.strip():
+                continue
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise TheKeyError(
+                    "Corrupted history log", code="STATE_INTEGRITY_FAILURE"
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise TheKeyError(
+                    "History record must be a JSON object", code="STATE_INTEGRITY_FAILURE"
+                )
+            lines.append(parsed)
         return lines[-limit:]

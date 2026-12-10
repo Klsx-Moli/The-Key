@@ -9,9 +9,7 @@ splits the phase.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any
-
+from dataclasses import dataclass
 
 # Conservative estimate: ~4 chars per token for mixed content.
 _CHARS_PER_TOKEN = 4
@@ -54,7 +52,7 @@ class BudgetProfile:
             "schema": self.output_schema_max_tokens,
         }
         for section, limit in mapping.items():
-            if limit and sizes.get(section, 0) > limit:
+            if limit is not None and sizes.get(section, 0) > limit:
                 over.append(section)
         return over
 
