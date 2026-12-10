@@ -203,7 +203,19 @@ class Approver:
         allowed = list(allowed_raw)
         if not requested_action_ids or not set(requested_action_ids).issubset(set(allowed)):
             raise TheKeyError("Action outside sovereign grant", code="UNAUTHORIZED_ACTION")
-        grant_sha256 = canonical_grant_sha256(grant)
+        authority_basis = grant.get("authority_basis")
+        if (
+            not isinstance(authority_basis, str)
+            or len(authority_basis) < 12
+            or len(authority_basis) > 512
+        ):
+            raise TheKeyError("Invalid authority basis", code="INVALID_AUTHORIZATION_GRANT")
+        try:
+            grant_sha256 = canonical_grant_sha256(grant)
+        except (TypeError, ValueError) as exc:
+            raise TheKeyError(
+                "Invalid sovereign grant", code="INVALID_AUTHORIZATION_GRANT"
+            ) from exc
         authorization_id = f"auth-{uuid4().hex}"
         now = datetime.now(timezone.utc)
         receipt = SovereignAuthorizationReceipt(

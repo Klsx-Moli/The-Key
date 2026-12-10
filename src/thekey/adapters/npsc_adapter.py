@@ -21,8 +21,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
+
+_ALLOWED_ACTORS = frozenset(
+    {"MiMo", "THEKEY", "HY3", "planner", "executor", "verifier", "approver"}
+)
 
 
 def _extract_constraints(obj: dict) -> list[str]:
@@ -60,6 +65,38 @@ def _contract_dict(obj: dict) -> dict:
     return {}
 
 
+def _load_npsc_payload(npsc_artifact: dict | Path | str) -> Any:
+    if isinstance(npsc_artifact, dict):
+        return npsc_artifact
+    if isinstance(npsc_artifact, Path):
+        if not npsc_artifact.is_file():
+            raise FileNotFoundError(f"NPSC artifact file not found: {npsc_artifact}")
+        return json.loads(npsc_artifact.read_text(encoding="utf-8"))
+    if isinstance(npsc_artifact, str):
+        stripped = npsc_artifact.strip()
+        if stripped.startswith(("{", "[")):
+            return json.loads(npsc_artifact)
+        try:
+            p = Path(npsc_artifact)
+            is_file = p.is_file()
+        except OSError:
+            is_file = False
+        if is_file:
+            return json.loads(Path(npsc_artifact).read_text(encoding="utf-8"))
+        return json.loads(npsc_artifact)
+    raise TypeError("NPSC artifact must be a dict, JSON file path, or JSON string")
+
+
+def _is_valid_constraint_scalar(val: Any) -> bool:
+    if isinstance(val, bool):
+        return True
+    if isinstance(val, (str, int)):
+        return True
+    if isinstance(val, float):
+        return not (math.isnan(val) or math.isinf(val))
+    return False
+
+
 def map_npsc_to_context(
     npsc_artifact: dict | Path | str,
     *,
@@ -72,24 +109,33 @@ def map_npsc_to_context(
     ``npsc_artifact`` may be a dict, a JSON file path, or a JSON string.
     Returns a dict conforming to ``actor_context.schema.json``.
     """
-    if isinstance(npsc_artifact, (Path, str)):
-        p = Path(npsc_artifact)
-        if p.exists():
-            npsc_artifact = json.loads(p.read_text(encoding="utf-8"))
-        else:
-            npsc_artifact = json.loads(str(npsc_artifact))
-    if not isinstance(npsc_artifact, dict):
+    if not isinstance(actor, str) or actor not in _ALLOWED_ACTORS:
+        raise ValueError(f"Unsupported actor: {actor!r}")
+    if not isinstance(mission_id, str) or not mission_id.strip():
+        raise ValueError("mission_id must be a non-empty string")
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("role must be a non-empty string")
+
+    loaded = _load_npsc_payload(npsc_artifact)
+    if not isinstance(loaded, dict):
         raise TypeError("NPSC artifact must be a JSON object")
 
-    contract = _contract_dict(npsc_artifact)
-    constraints = _extract_constraints(npsc_artifact)
+    contract = _contract_dict(loaded)
+    constraints = _extract_constraints(loaded)
 
-    constraints_obj: dict[str, Any] = dict(contract.get("constraints_meta", {}))
+    raw_meta = contract.get("constraints_meta")
+    constraints_obj: dict[str, Any] = {}
+    if isinstance(raw_meta, dict):
+        for mk, mv in raw_meta.items():
+            if isinstance(mk, str) and (
+                _is_valid_constraint_scalar(mv) or isinstance(mv, (list, dict))
+            ):
+                constraints_obj[mk] = mv
     constraints_obj["constraints"] = constraints
     for k, v in contract.items():
-        if k in ("constraints",):
+        if k in ("constraints", "constraints_meta"):
             continue
-        if isinstance(v, (str, int, float, bool)):
+        if isinstance(k, str) and _is_valid_constraint_scalar(v):
             constraints_obj.setdefault(k, v)
 
     return {
@@ -106,14 +152,24 @@ def map_npsc_to_context(
 
 def npsc_artifact_hash(artifact: dict | Path | str) -> str:
     """Stable SHA-256 of the NPSC artifact (canonical JSON)."""
-    if isinstance(artifact, (Path, str)):
-        p = Path(artifact)
-        if p.exists():
-            data = p.read_bytes()
-        else:
-            data = str(artifact).encode("utf-8")
+    if isinstance(artifact, Path):
+        if not artifact.is_file():
+            raise FileNotFoundError(f"NPSC artifact file not found: {artifact}")
+        data = artifact.read_bytes()
+    elif isinstance(artifact, str):
+        stripped = artifact.strip()
+        is_file = False
+        if not stripped.startswith(("{", "[")):
+            try:
+                is_file = Path(artifact).is_file()
+            except OSError:
+                is_file = False
+        data = Path(artifact).read_bytes() if is_file else artifact.encode("utf-8")
+    elif isinstance(artifact, dict):
+        serialized = json.dumps(artifact, sort_keys=True, ensure_ascii=False, allow_nan=False)
+        data = serialized.encode("utf-8")
     else:
-        data = json.dumps(artifact, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        raise TypeError("NPSC artifact must be a dict, Path, or str")
     return hashlib.sha256(data).hexdigest()
 
 

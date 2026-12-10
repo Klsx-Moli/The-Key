@@ -31,7 +31,7 @@ class GateResult:
 
 
 def _gate_build(run_id: str, policy: Policy, ctx: dict) -> GateResult:
-    res = dispatch("RUN_BUILD", run_id, {}, context=ctx["action_context"])
+    res = dispatch("RUN_BUILD", run_id, {}, context=ctx.get("action_context"))
     ok = res.get("status") == "OK"
     return GateResult(
         "BUILD_PASSED",
@@ -42,7 +42,7 @@ def _gate_build(run_id: str, policy: Policy, ctx: dict) -> GateResult:
 
 
 def _gate_unit_tests(run_id: str, policy: Policy, ctx: dict) -> GateResult:
-    res = dispatch("RUN_UNIT_TESTS", run_id, {}, context=ctx["action_context"])
+    res = dispatch("RUN_UNIT_TESTS", run_id, {}, context=ctx.get("action_context"))
     ok = res.get("status") == "OK"
     return GateResult(
         "UNIT_TESTS_PASSED",
@@ -54,7 +54,7 @@ def _gate_unit_tests(run_id: str, policy: Policy, ctx: dict) -> GateResult:
 
 def _gate_security(run_id: str, policy: Policy, ctx: dict) -> GateResult:
     res = dispatch(
-        "SCAN_SECRETS", run_id, {}, context=ctx["action_context"]
+        "SCAN_SECRETS", run_id, {}, context=ctx.get("action_context")
     )
     clean = res.get("status") == "CLEAN"
     return GateResult(
@@ -67,7 +67,7 @@ def _gate_security(run_id: str, policy: Policy, ctx: dict) -> GateResult:
 
 def _gate_documentation(run_id: str, policy: Policy, ctx: dict) -> GateResult:
     res = dispatch(
-        "CHECK_REQUIRED_DOCUMENTATION", run_id, {}, context=ctx["action_context"]
+        "CHECK_REQUIRED_DOCUMENTATION", run_id, {}, context=ctx.get("action_context")
     )
     ok = res.get("status") == "DOC_OK"
     return GateResult(

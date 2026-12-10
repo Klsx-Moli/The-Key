@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable
 
 from .errors import UnauthorizedActionError
 
@@ -80,9 +79,24 @@ def _register(action_id: str, kind: ActionKind, allowed_roles: set[str], handler
 
 # Planner.
 _register("LIST_DECLARED_FILES", ActionKind.READ, {"PLANNER"}, "list_declared_files")
-_register("READ_DECLARED_FILE", ActionKind.READ, {"PLANNER", "EXECUTOR", "VERIFIER"}, "read_declared_file")
-_register("COMPUTE_DECLARED_FILE_HASH", ActionKind.READ, {"PLANNER", "EXECUTOR", "VERIFIER"}, "compute_declared_file_hash")
-_register("CHECK_DECLARED_PYTHON_SYNTAX", ActionKind.READ, {"PLANNER", "EXECUTOR", "VERIFIER"}, "check_declared_python_syntax")
+_register(
+    "READ_DECLARED_FILE",
+    ActionKind.READ,
+    {"PLANNER", "EXECUTOR", "VERIFIER"},
+    "read_declared_file",
+)
+_register(
+    "COMPUTE_DECLARED_FILE_HASH",
+    ActionKind.READ,
+    {"PLANNER", "EXECUTOR", "VERIFIER"},
+    "compute_declared_file_hash",
+)
+_register(
+    "CHECK_DECLARED_PYTHON_SYNTAX",
+    ActionKind.READ,
+    {"PLANNER", "EXECUTOR", "VERIFIER"},
+    "check_declared_python_syntax",
+)
 # Executor.
 _register("REPLACE_EXACT_TEXT", ActionKind.WRITE, {"EXECUTOR"}, "replace_exact_text")
 _register("CREATE_DECLARED_FILE", ActionKind.WRITE, {"EXECUTOR"}, "create_declared_file")
@@ -91,10 +105,17 @@ _register("RUN_TARGETED_TESTS", ActionKind.COMMAND, {"EXECUTOR", "VERIFIER"}, "r
 _register("RUN_BUILD", ActionKind.COMMAND, {"VERIFIER"}, "run_build")
 _register("RUN_UNIT_TESTS", ActionKind.COMMAND, {"VERIFIER"}, "run_unit_tests")
 _register("SCAN_SECRETS", ActionKind.COMMAND, {"VERIFIER"}, "scan_secrets")
-_register("CHECK_REQUIRED_DOCUMENTATION", ActionKind.COMMAND, {"VERIFIER"}, "check_required_documentation")
+_register(
+    "CHECK_REQUIRED_DOCUMENTATION",
+    ActionKind.COMMAND,
+    {"VERIFIER"},
+    "check_required_documentation",
+)
 
 
 def get_spec(action_id: str) -> ActionSpec | None:
+    if not isinstance(action_id, str):
+        return None
     return _REGISTRY.get(action_id)
 
 
@@ -102,7 +123,7 @@ def assert_role_allowed(action_id: str, role: str) -> None:
     spec = get_spec(action_id)
     if spec is None:
         raise UnauthorizedActionError(f"Unknown action id: {action_id!r}")
-    if role not in spec.allowed_roles:
+    if not isinstance(role, str) or role not in spec.allowed_roles:
         raise UnauthorizedActionError(
             f"Role {role!r} may not request {action_id!r}",
             code="UNAUTHORIZED_ACTION",

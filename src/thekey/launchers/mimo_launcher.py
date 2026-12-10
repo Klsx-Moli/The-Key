@@ -23,13 +23,13 @@ import os
 import sys
 from pathlib import Path
 
+from .. import mimo_profile as mimo
 from ..config import (
     REAL_ROOT,
     THEKEY_DIR,
 )
+from ..errors import TheKeyError
 from ..main import RunCoordinator
-from .. import mimo_profile as mimo
-
 
 # Paths THEKEY must NEVER mutate (read-only historical framework).
 PROTECTED_ROOTS = [
@@ -38,39 +38,61 @@ PROTECTED_ROOTS = [
 ]
 
 
+def _is_within_protected(candidate: Path, protected: Path) -> bool:
+    norm_cand = str(candidate).replace("\\", "/").rstrip("/")
+    norm_prot = str(protected).replace("\\", "/").rstrip("/")
+    return (
+        candidate == protected
+        or norm_cand == norm_prot
+        or norm_cand.startswith(norm_prot + "/")
+        or str(candidate).startswith(str(protected) + os.sep)
+    )
+
+
 def _guard_allowed_root() -> None:
     """Defensive guard: refuse to run if the runtime root sits inside a
     protected historical path. THEKEY only ever writes under its own repo."""
-    rt = REAL_ROOT.resolve()
-    for prot in PROTECTED_ROOTS:
-        try:
-            prot_res = prot.resolve()
-        except Exception:
-            continue
-        if rt == prot_res or str(rt).startswith(str(prot_res) + os.sep):
-            sys.stderr.write(
-                f"[GUARD] refusing to run: runtime root {rt} is inside a "
-                f"protected path {prot_res}. THEKEY never mutates the historical framework.\n"
-            )
-            raise SystemExit(8)  # UNAUTHORIZED_PATH
+    norm_thekey = Path(str(THEKEY_DIR).replace("\\", "/"))
+    norm_real = Path(str(REAL_ROOT).replace("\\", "/"))
+    candidates = [
+        REAL_ROOT.resolve(),
+        norm_real,
+        THEKEY_DIR.resolve().parent,
+        norm_thekey.parent,
+    ]
+    for cand in candidates:
+        for prot in PROTECTED_ROOTS:
+            try:
+                prot_res = prot.resolve()
+            except Exception:
+                continue
+            if _is_within_protected(cand, prot_res) or _is_within_protected(cand, prot):
+                sys.stderr.write(
+                    f"[GUARD] refusing to run: runtime root {cand} is inside a "
+                    f"protected path {prot}. THEKEY never mutates the historical framework.\n"
+                )
+                raise SystemExit(8)  # UNAUTHORIZED_PATH
 
 
 def run(title: str, description: str) -> int:
     _guard_allowed_root()
     coord = RunCoordinator()
-    coord.create(title or "MiMo autonomous governed run", description=description)
-    coord.baseline()
-    coord.plan()
-    coord.approve_plan()  # 100% automated
-    coord.execute()
-    results = coord.verify()
-    decision = coord.decide()
-    coord.close()
+    try:
+        coord.create(title or "MiMo autonomous governed run", description=description)
+        coord.baseline()
+        coord.plan()
+        coord.approve_plan()  # 100% automated
+        coord.execute()
+        results = coord.verify()
+        decision = coord.decide()
+        final_state = coord.sm.load().run_state
+    finally:
+        coord.close()
 
     out = {
         "run_id": coord.run.run_id,
         "actor_profile": mimo.ACTOR_PROFILE,
-        "state": coord.sm.load().run_state,
+        "state": final_state,
         "decision": decision.decision,
         "gates_passed": sum(r.passed for r in results),
         "gates_total": len(results),
@@ -94,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
         return run(args.title, args.description)
     except SystemExit:
         raise
+    except TheKeyError as err:
+        sys.stderr.write(f"error: [{err.code}] {err.detail}\n")
+        return err.exit_code
     except Exception as err:  # pragma: no cover - last resort
         sys.stderr.write(f"error: {type(err).__name__}: {err}\n")
         return 1
