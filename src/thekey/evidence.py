@@ -17,12 +17,15 @@ import hashlib
 import hmac
 import json
 import os
-from dataclasses import dataclass, field
+import threading
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from .errors import InvalidEvidenceError, TheKeyError
-from .io_atomic import atomic_write_json
+from .errors import InvalidEvidenceError
+from .io_atomic import atomic_write_json, atomic_write_text
+
+_KEY_LOCK = threading.Lock()
+_KEY_CACHE: tuple[str, int, int, bytes] | None = None
 
 
 def sha256_text(text: str) -> str:
@@ -30,11 +33,14 @@ def sha256_text(text: str) -> str:
 
 
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with Path(path).open("rb") as fh:
+    """Stream-hash ``path`` with SHA-256 without loading the whole file in RAM."""
+    with Path(path).open("rb", buffering=0) as fh:
+        if hasattr(hashlib, "file_digest"):
+            return hashlib.file_digest(fh, "sha256").hexdigest()
+        h = hashlib.sha256()
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
-    return h.hexdigest()
+        return h.hexdigest()
 
 
 def _key_path() -> Path:
@@ -46,27 +52,59 @@ def _key_path() -> Path:
 def _load_or_create_key() -> bytes:
     """Return the local evidence-signing key, creating it deterministically
     if absent. The key is repo-local and never committed (see .gitignore)."""
+    global _KEY_CACHE
     kp = _key_path()
-    if kp.exists():
-        return kp.read_bytes()
-    # Deterministic seed from the repo root path so a fresh clone on the same
-    # machine reproduces the same key without a secrets store. This is evidence
-    # integrity, not confidentiality: it prevents silent edits, not disclosure.
-    from .config import REAL_ROOT
+    kp_str = str(kp)
 
-    seed = sha256_text(f"thekey-evidence:{REAL_ROOT}").encode("utf-8")
-    kp.parent.mkdir(parents=True, exist_ok=True)
-    # Defensive: avoid world-readable key file where the OS supports it.
     try:
-        os.chmod(kp.parent, 0o700)
+        st = kp.stat()
     except OSError:
-        pass
-    kp.write_bytes(seed)
-    try:
-        os.chmod(kp, 0o600)
-    except OSError:
-        pass
-    return seed
+        st = None
+
+    if st is not None and st.st_size > 0:
+        cached = _KEY_CACHE
+        if (
+            cached is not None
+            and cached[0] == kp_str
+            and cached[1] == st.st_mtime_ns
+            and cached[2] == st.st_size
+        ):
+            return cached[3]
+
+    with _KEY_LOCK:
+        try:
+            st = kp.stat()
+        except OSError:
+            st = None
+
+        if st is not None and st.st_size > 0:
+            data = kp.read_bytes()
+            _KEY_CACHE = (kp_str, st.st_mtime_ns, st.st_size, data)
+            return data
+
+        # Deterministic seed from the repo root path so a fresh clone on the same
+        # machine reproduces the same key without a secrets store. This is evidence
+        # integrity, not confidentiality: it prevents silent edits, not disclosure.
+        from .config import REAL_ROOT
+
+        seed_text = sha256_text(f"thekey-evidence:{REAL_ROOT}")
+        seed = seed_text.encode("utf-8")
+        kp.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(kp.parent, 0o700)
+        except OSError:
+            pass
+        atomic_write_text(kp, seed_text, encoding="utf-8")
+        try:
+            os.chmod(kp, 0o600)
+        except OSError:
+            pass
+        try:
+            st_after = kp.stat()
+            _KEY_CACHE = (kp_str, st_after.st_mtime_ns, st_after.st_size, seed)
+        except OSError:
+            pass
+        return seed
 
 
 def _sign(payload: dict) -> str:
@@ -77,10 +115,13 @@ def _sign(payload: dict) -> str:
 
 def verify_record_signature(rec: dict) -> bool:
     """Recompute the HMAC over the stored payload and compare to 'signature'."""
-    if "signature" not in rec:
+    if not isinstance(rec, dict) or "signature" not in rec:
+        return False
+    stored = rec.get("signature")
+    if not isinstance(stored, str):
         return False
     signed = dict(rec)
-    stored = signed.pop("signature")
+    signed.pop("signature", None)
     return hmac.compare_digest(_sign(signed), stored)
 
 
@@ -125,17 +166,25 @@ class EvidenceManager:
         return self.write_atomic(f"{rec.evidence_id}.json", rec.to_dict())
 
     def verify_artifact(self, path: Path, expected_hash: str) -> bool:
-        path = Path(path)
-        if not path.exists():
+        target = Path(path)
+        if not target.is_file():
             return False
-        return sha256_file(path) == expected_hash
+        try:
+            return sha256_file(target) == expected_hash
+        except OSError:
+            return False
 
     def load_record(self, evidence_id: str) -> dict:
         path = self.dir / f"{evidence_id}.json"
         if not path.exists():
             raise InvalidEvidenceError(f"Missing evidence: {evidence_id}")
-        rec = json.loads(path.read_text(encoding="utf-8"))
-        if not verify_record_signature(rec):
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InvalidEvidenceError(
+                f"Corrupt evidence record: {evidence_id} ({exc})"
+            ) from exc
+        if not isinstance(rec, dict) or not verify_record_signature(rec):
             raise InvalidEvidenceError(
                 f"Evidence signature mismatch: {evidence_id} (record tampered)"
             )

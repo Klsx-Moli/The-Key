@@ -11,14 +11,12 @@ and return one of the four recovery outcomes.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 from .config import RUNS_DIR
-from .errors import RecoveryBlockedError, TheKeyError
-from .state_machine import STATE_FILE, TRANSITIONS_FILE, StateMachine
+from .errors import RecoveryBlockedError
+from .state_machine import TRANSITIONS_FILE, StateMachine
 from .workspaces import WorkspaceManager
 
 
@@ -43,12 +41,28 @@ class RecoveryController:
         self.wm = WorkspaceManager()
 
     def last_valid_transition(self) -> dict | None:
-        if not TRANSITIONS_FILE.exists():
+        tx_file = getattr(self.sm, "transitions_file", TRANSITIONS_FILE)
+        if not tx_file.exists():
+            if TRANSITIONS_FILE.exists():
+                tx_file = TRANSITIONS_FILE
+            else:
+                return None
+        try:
+            raw_lines = tx_file.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
             return None
-        lines = [l for l in TRANSITIONS_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
-        if not lines:
-            return None
-        return json.loads(lines[-1])
+        for raw_line in reversed(raw_lines):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                # Skip a trailing truncated/corrupt transition line during recovery.
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+        return None
 
     def reconcile(self, run_id: str, suspected_action: str | None = None) -> RecoveryResult:
         """Deterministic idempotent reconciliation. Only read checks."""
@@ -58,27 +72,20 @@ class RecoveryController:
 
         # Inspect command-result files in the run evidence/logs dir.
         run_dir = RUNS_DIR / run_id
-        cmd_results = {}
+        cmd_results: dict[str, object] = {}
         logs_dir = run_dir / "logs"
         if logs_dir.exists():
             for p in sorted(logs_dir.glob("*.json")):
                 try:
-                    cmd_results[p.name] = json.loads(p.read_text(encoding="utf-8"))
-                except Exception:
+                    parsed = json.loads(p.read_text(encoding="utf-8"))
+                    cmd_results[p.name] = (
+                        parsed if isinstance(parsed, dict) else {"unreadable": True}
+                    )
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                     cmd_results[p.name] = {"unreadable": True}
 
-        # Inspect workspace hash of the produced file (if any).
-        ws = self.wm.root / run_id
-        workspace_files = {}
-        if ws.exists():
-            for p in ws.rglob("*"):
-                if p.is_file():
-                    try:
-                        workspace_files[str(p.relative_to(ws))] = hashlib.sha256(
-                            p.read_bytes()
-                        ).hexdigest()
-                    except OSError:
-                        pass
+        # Stream-hash workspace artifacts while skipping ephemeral caches.
+        workspace_files = self.wm.hash_workspace_files(run_id, exclude_ephemeral=True)
 
         evidence = {
             "state_version": current.state_version,
@@ -104,7 +111,8 @@ class RecoveryController:
         if suspected_action and suspected_action not in cmd_results:
             return RecoveryResult(
                 "RECOVERED_ACTION_NOT_APPLIED",
-                f"Suspected action {suspected_action!r} has no recorded result; treated as not applied.",
+                f"Suspected action {suspected_action!r} has no recorded result; "
+                "treated as not applied.",
                 evidence,
             )
 
