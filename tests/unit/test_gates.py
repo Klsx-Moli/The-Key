@@ -1,6 +1,5 @@
 """Unit tests for the LAUNCH_SMOKE_TEST gate profile (improvement F)."""
 
-import importlib
 
 import thekey.gates as gates_mod
 from thekey.gates import GateRunner, _active_gates
@@ -29,6 +28,6 @@ def test_smoke_profile_uses_only_fast_gates(monkeypatch):
 def test_smoke_profile_runs_fewer_gates_than_full(monkeypatch):
     monkeypatch.setenv("LAUNCH_SMOKE_TEST", "1")
     policy = _demo_policy()
-    runner = GateRunner(policy)
+    GateRunner(policy)
     # The GateRunner honors the profile via _active_gates internally.
     assert len(gates_mod.FAST_GATES) < len(policy.required_gates)

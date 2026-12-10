@@ -1,6 +1,5 @@
 """Context builder + token budget tests (section 31: CONTEXT BUILDER)."""
 
-from thekey import budgets
 from thekey.context_builder import ContextBuilder
 from thekey.state_machine import StateMachine
 

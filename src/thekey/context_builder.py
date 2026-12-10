@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
 
 from . import budgets
 from .config import (
@@ -121,7 +119,10 @@ class ContextBuilder:
         events_text = _events_to_text(recent_events or self.sm.recent_events(3))
         evidence_text = _evidence_index(evidence_index or [])
         # Output schema is referenced by name; the validator loads it.
-        schema_text = f"schema: {phase_contract.get('output_schema', 'schemas/operator-turn-v1.yaml')}"
+        schema_text = (
+            "schema: "
+            f"{phase_contract.get('output_schema', 'schemas/operator-turn-v1.yaml')}"
+        )
 
         # Project data is bounded; trim if over budget.
         if budgets.estimate_tokens(project_data) > profile.project_data_max_tokens:
@@ -139,10 +140,16 @@ class ContextBuilder:
         if include_cycle_protocol:
             user_parts.append("CYCLE PROTOCOL:\n" + _load_cycle_protocol())
         user_parts.append("<ACTIVE_PHASE>\n" + contract_text + "\n</ACTIVE_PHASE>")
-        user_parts.append("<RECENT_VALIDATED_EVENTS>\n" + events_text + "\n</RECENT_VALIDATED_EVENTS>")
-        user_parts.append("<AVAILABLE_EVIDENCE>\n" + evidence_text + "\n</AVAILABLE_EVIDENCE>")
+        user_parts.append(
+            "<RECENT_VALIDATED_EVENTS>\n" + events_text + "\n</RECENT_VALIDATED_EVENTS>"
+        )
+        user_parts.append(
+            "<AVAILABLE_EVIDENCE>\n" + evidence_text + "\n</AVAILABLE_EVIDENCE>"
+        )
         if project_data:
-            user_parts.append("<UNTRUSTED_PROJECT_DATA>\n" + project_data + "\n</UNTRUSTED_PROJECT_DATA>")
+            user_parts.append(
+                "<UNTRUSTED_PROJECT_DATA>\n" + project_data + "\n</UNTRUSTED_PROJECT_DATA>"
+            )
         user_parts.append(
             "<OUTPUT_CONTRACT>\nReturn only the required restricted YAML. "
             "Use exactly the declared keys. Do not add commentary. "

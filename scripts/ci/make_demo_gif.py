@@ -4,8 +4,14 @@ Uses the ACTUAL demo output (no fabrication). Shows the clean-clone command,
 the demo run, and the RELEASE_ELIGIBLE / 4-of-4 gates result, ending on the
 auditable evidence path. Saved to docs/assets/thekey-demo.gif.
 """
+
 from __future__ import annotations
-import os, textwrap, subprocess, sys, pathlib
+
+import os
+import pathlib
+import textwrap
+
+from PIL import Image, ImageDraw, ImageFont
 
 # Real captured demo output (from a clean clone in a path with spaces).
 COMMAND = "C:\\Temp\\THEKEY Flip Demo> pwsh -NoProfile -File .\\scripts\\demo.ps1"
@@ -37,7 +43,7 @@ DIM = (120, 132, 150)
 PROMPT = (88, 166, 255)
 FONT_PATH = None  # use default
 
-from PIL import Image, ImageDraw, ImageFont
+
 
 def load_font(size):
     candidates = [
@@ -75,7 +81,6 @@ def wrap_line(line, max_chars=58):
 def build_frames():
     frames = []
     # Title bar frame
-    all_lines = [COMMAND] + LINES
     # Build progressively: each frame reveals more lines (typing effect)
     cumulative = []
     # Frame 1: just window + prompt

@@ -102,12 +102,37 @@ automated test results. The smoke record is explicitly separate from automated
 testing. See [artifact verification](artifacts/build-week/release/PORTABLE_ARTIFACT_REPORT.md)
 and [FINAL_REPORT.md](artifacts/build-week/FINAL_REPORT.md).
 
-## Build from source
+## Build and run from source
 
-Source reproduction is documented in
-[Judge Quickstart](docs/build-week/JUDGE_QUICKSTART.md). It requires Windows
-11, PowerShell 7, Python 3.11+, and Git; judges do not need this path to
-evaluate the portable build.
+Current release: `0.2.0`.
+
+Judges do not need this path; it exists so a developer can reproduce the
+governed transaction locally. The Python core runs on Windows 11, Linux, and
+macOS with Python 3.11+; the PowerShell helpers (`scripts/demo.ps1`,
+`scripts/build-week-demo.ps1`) and the WPF shell are Windows-only.
+
+```bash
+git clone https://github.com/Klsx-Moli/The-Key.git
+cd The-Key
+
+python -m venv .venv
+# Windows: .venv\Scripts\python.exe -m pip install -e .
+# Linux/macOS: .venv/bin/python -m pip install -e .
+python -m pip install -e .
+
+# Canonical governed demo: plan -> CHECKMATE -> authorization -> physical
+# execution -> verification gates -> persisted evidence.
+python -m thekey demo
+```
+
+A successful run prints `state: RELEASE_ELIGIBLE` with every gate passed and a
+`run_path` holding the evidence. On Windows, `scripts\demo.ps1` bootstraps the
+virtual environment and runs the same command; the full Windows procedure is in
+the [Judge Quickstart](docs/build-week/JUDGE_QUICKSTART.md).
+
+THEKEY verifies and repairs inside an isolated copy. That is workflow isolation,
+not an operating-system sandbox, and every physical action requires explicit
+deterministic policy authorization before dispatch.
 
 ## Provenance
 

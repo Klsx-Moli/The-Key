@@ -67,7 +67,9 @@ class WorkspaceManager:
             )
         return candidate
 
-    def authorize_write(self, run_id: str, relative_id: str, *, allow_create_parents: bool = True) -> Path:
+    def authorize_write(
+        self, run_id: str, relative_id: str, *, allow_create_parents: bool = True
+    ) -> Path:
         """Authorize an absolute write path inside the run workspace.
 
         Rejects reparse points, symlinks, and junctions anywhere on the

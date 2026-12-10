@@ -16,7 +16,9 @@ import time
 from pathlib import Path
 
 
-def atomic_write_text(path: Path, text: str, *, encoding: str = "utf-8", max_retries: int = 8) -> Path:
+def atomic_write_text(
+    path: Path, text: str, *, encoding: str = "utf-8", max_retries: int = 8
+) -> Path:
     """Write ``text`` to ``path`` atomically, retrying the rename on Windows
     ``PermissionError`` (antivirus lock on the temp file)."""
     path = Path(path)

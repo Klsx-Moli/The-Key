@@ -64,6 +64,19 @@ norecursedirs = ["tests/fixtures"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# tests/fixtures holds synthetic third-party projects that THEKEY inspects and
+# repairs. They imitate real-world formatting, so they must not be normalised.
+extend-exclude = ["tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+# Test fixtures and assertions carry long, literal data on purpose: wrapping
+# them makes the expected value harder to audit against the contract.
+"tests/**" = ["E501"]
+# One-off analysis script that prints wide side-by-side comparison tables.
+"scripts/compare-build-week-visual.py" = ["E501"]
+# Evidence generator: long embedded Markdown blocks plus a deliberately late
+# import so the script's own constants are defined first.
+"scripts/ci/generate_evidence.py" = ["E501", "E402"]

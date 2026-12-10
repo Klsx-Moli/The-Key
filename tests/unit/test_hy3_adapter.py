@@ -4,7 +4,6 @@ Verifies the closed loop ContextBuilder -> build_hy3_turn -> OutputValidator
 without invoking a model or touching the deterministic coordinator.
 """
 
-import json
 
 from thekey.adapters.npsc_adapter import build_hy3_turn
 from thekey.context_builder import ContextBuilder

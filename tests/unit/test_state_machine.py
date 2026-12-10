@@ -2,16 +2,16 @@
 
 import pytest
 
+from thekey.errors import InvalidTransitionError
 from thekey.state_machine import (
     LEGAL_TRANSITIONS,
     StateMachine,
     is_legal,
 )
-from thekey.errors import InvalidTransitionError
 
 
 def test_valid_transitions():
-    sm = StateMachine()
+    StateMachine()
     # Walk the main flow.
     for frm, to in [
         ("SUBMITTED", "BASELINED"),

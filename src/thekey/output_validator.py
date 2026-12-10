@@ -17,20 +17,17 @@ evidence) runs BEFORE any state or write is applied (section 23).
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
-from typing import Any
 
 import yaml
 
+from .command_registry import assert_role_allowed
+from .config import OPERATOR_TURN_SCHEMA_FILE
 from .errors import (
     InvalidModelOutputError,
     OutputTruncatedError,
     StaleModelOutputError,
-    UnauthorizedActionError,
 )
-from .config import OPERATOR_TURN_SCHEMA_FILE
-from .command_registry import assert_role_allowed
 
 TERMINATOR = "---END_TURN---"
 

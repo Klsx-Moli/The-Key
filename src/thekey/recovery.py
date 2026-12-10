@@ -14,11 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 from .config import RUNS_DIR
-from .errors import RecoveryBlockedError, TheKeyError
-from .state_machine import STATE_FILE, TRANSITIONS_FILE, StateMachine
+from .errors import RecoveryBlockedError
+from .state_machine import TRANSITIONS_FILE, StateMachine
 from .workspaces import WorkspaceManager
 
 
@@ -45,7 +44,11 @@ class RecoveryController:
     def last_valid_transition(self) -> dict | None:
         if not TRANSITIONS_FILE.exists():
             return None
-        lines = [l for l in TRANSITIONS_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
+        lines = [
+            line
+            for line in TRANSITIONS_FILE.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
         if not lines:
             return None
         return json.loads(lines[-1])
@@ -104,7 +107,10 @@ class RecoveryController:
         if suspected_action and suspected_action not in cmd_results:
             return RecoveryResult(
                 "RECOVERED_ACTION_NOT_APPLIED",
-                f"Suspected action {suspected_action!r} has no recorded result; treated as not applied.",
+                (
+                    f"Suspected action {suspected_action!r} has no recorded result; "
+                    "treated as not applied."
+                ),
                 evidence,
             )
 
