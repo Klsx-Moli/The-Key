@@ -7,29 +7,67 @@ actual run artifacts. Corrupt runs are marked CORRUPT, never silently dropped.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import shutil
-from dataclasses import dataclass, field
+import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .config import RUNS_DIR
-from .evidence import sha256_file
+from .io_atomic import atomic_write_text
 
 HISTORY_PATH = RUNS_DIR / "history.jsonl"
+
+_INDEX_LOCKS_GUARD = threading.Lock()
+_INDEX_LOCKS: dict[str, threading.RLock] = {}
+# Keyed by str(history_path.resolve()) -> (sha256_digest_bytes, tuple_of_entries)
+_INDEX_CACHE: dict[str, tuple[bytes, tuple[HistoryEntry, ...]]] = {}
 
 
 def _utcnow() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _read_json(path: Path) -> dict | None:
+def _lock_for_index(path: Path) -> threading.RLock:
+    key = str(path.resolve())
+    with _INDEX_LOCKS_GUARD:
+        lock = _INDEX_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _INDEX_LOCKS[key] = lock
+        return lock
+
+
+def _read_json_artifact(path: Path) -> tuple[dict[str, Any] | None, bool]:
+    """Read an optional run JSON artifact, distinguishing expected absence from
+    verifiable corruption.
+
+    Returns ``(payload_or_none, is_corrupt)``:
+    * Missing file -> ``(None, False)``
+    * Unreadable file, invalid UTF-8, invalid JSON, or non-object JSON -> ``(None, True)``
+    """
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
+        raw_bytes = path.read_bytes()
+    except FileNotFoundError:
+        return None, False
+    except OSError:
+        return None, True
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, True
+    if not isinstance(parsed, dict):
+        return None, True
+    return parsed, False
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    data, _ = _read_json_artifact(path)
+    return data
 
 
 @dataclass
@@ -54,7 +92,7 @@ class HistoryEntry:
     decision_path: str | None = None
     integrity_status: str = "VALID"
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
             "run_id": self.run_id,
@@ -78,74 +116,170 @@ class HistoryEntry:
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> "HistoryEntry":
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in d.items() if k in known})
+    def from_dict(cls, d: dict[str, Any]) -> HistoryEntry:
+        if not isinstance(d, dict):
+            raise TypeError("HistoryEntry source must be a dict")
+        return cls(**{k: v for k, v in d.items() if k in _HISTORY_ENTRY_FIELDS})
 
 
-def _load_index() -> list[HistoryEntry]:
-    if not HISTORY_PATH.exists():
-        return []
-    out = []
-    for line in HISTORY_PATH.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+_HISTORY_ENTRY_FIELDS: frozenset[str] = frozenset(HistoryEntry.__dataclass_fields__)
+
+
+def _parse_history_bytes(raw_bytes: bytes) -> tuple[HistoryEntry, ...]:
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return (HistoryEntry(run_id="<corrupt-history-utf8>", integrity_status="CORRUPT"),)
+
+    out: list[HistoryEntry] = []
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
         if not line:
             continue
         try:
-            out.append(HistoryEntry.from_dict(json.loads(line)))
-        except Exception:
-            continue
-    return out
+            parsed = json.loads(line)
+            if not isinstance(parsed, dict):
+                raise TypeError("History line must be a JSON object")
+            out.append(HistoryEntry.from_dict(parsed))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            out.append(
+                HistoryEntry(
+                    run_id=f"<corrupt-line-{lineno}>",
+                    integrity_status="CORRUPT",
+                )
+            )
+    return tuple(out)
+
+
+def _load_index_at(history_path: Path) -> list[HistoryEntry]:
+    lock = _lock_for_index(history_path)
+    key = str(history_path.resolve())
+    with lock:
+        try:
+            raw_bytes = history_path.read_bytes()
+        except FileNotFoundError:
+            _INDEX_CACHE.pop(key, None)
+            return []
+        except OSError:
+            return [HistoryEntry(run_id="<unreadable-history>", integrity_status="CORRUPT")]
+
+        digest = hashlib.sha256(raw_bytes).digest()
+        cached = _INDEX_CACHE.get(key)
+        if cached is not None and cached[0] == digest:
+            return [copy.copy(entry) for entry in cached[1]]
+
+        parsed_entries = _parse_history_bytes(raw_bytes)
+        _INDEX_CACHE[key] = (digest, parsed_entries)
+        return [copy.copy(entry) for entry in parsed_entries]
+
+
+def _save_index_at(
+    history_path: Path,
+    entries: list[HistoryEntry],
+    *,
+    backup: bool = True,
+) -> None:
+    lock = _lock_for_index(history_path)
+    key = str(history_path.resolve())
+    lines = [json.dumps(e.to_dict(), ensure_ascii=False) for e in entries]
+    content = "\n".join(lines) + ("\n" if lines else "")
+    with lock:
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        if backup and history_path.exists():
+            try:
+                shutil.copy2(history_path, history_path.with_suffix(".jsonl.bak"))
+            except OSError:
+                pass
+        atomic_write_text(history_path, content, encoding="utf-8")
+        try:
+            digest = hashlib.sha256(history_path.read_bytes()).digest()
+            _INDEX_CACHE[key] = (digest, tuple(copy.copy(e) for e in entries))
+        except OSError:
+            _INDEX_CACHE.pop(key, None)
+
+
+def _load_index() -> list[HistoryEntry]:
+    return _load_index_at(HISTORY_PATH)
 
 
 def _save_index(entries: list[HistoryEntry], backup: bool = True) -> None:
-    HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if backup and HISTORY_PATH.exists():
-        shutil.copy2(HISTORY_PATH, HISTORY_PATH.with_suffix(".jsonl.bak"))
-    tmp = HISTORY_PATH.with_suffix(".jsonl.tmp")
-    lines = [json.dumps(e.to_dict(), ensure_ascii=False) for e in entries]
-    tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-    tmp.replace(HISTORY_PATH)
+    _save_index_at(HISTORY_PATH, entries, backup=backup)
 
 
 def _derive_from_run(run_dir: Path) -> HistoryEntry | None:
     """Build a history entry by reading the authoritative run artifacts."""
+    if not run_dir.exists() or not run_dir.is_dir():
+        return None
     run_id = run_dir.name
-    manifest = _read_json(run_dir / "manifest.json") or {}
-    request = _read_json(run_dir / "request.json") or {}
-    plan = _read_json(run_dir / "plan.json")
-    approvals = _read_json(run_dir / "approvals.json")
-    profile = _read_json(run_dir / "project-profile.json")
-    decision = _read_json(run_dir / "decision.json")
-    gates = _read_json(run_dir / "gates.json")
+
+    manifest, manifest_corrupt = _read_json_artifact(run_dir / "manifest.json")
+    request, request_corrupt = _read_json_artifact(run_dir / "request.json")
+    plan, plan_corrupt = _read_json_artifact(run_dir / "plan.json")
+    approvals, approvals_corrupt = _read_json_artifact(run_dir / "approvals.json")
+    profile, profile_corrupt = _read_json_artifact(run_dir / "project-profile.json")
+    decision, decision_corrupt = _read_json_artifact(run_dir / "decision.json")
+    gates, gates_corrupt = _read_json_artifact(run_dir / "gates.json")
+
+    any_corrupt = (
+        manifest is None
+        or manifest_corrupt
+        or request_corrupt
+        or plan_corrupt
+        or approvals_corrupt
+        or profile_corrupt
+        or decision_corrupt
+        or gates_corrupt
+    )
+
+    manifest_data = manifest or {}
+    request_data = request or {}
+    created_at = str(manifest_data.get("created_at", ""))
 
     entry = HistoryEntry(
         run_id=run_id,
-        created_at=manifest.get("created_at", ""),
-        updated_at=manifest.get("created_at", ""),
+        created_at=created_at,
+        updated_at=created_at,
+        integrity_status="CORRUPT" if any_corrupt else "VALID",
     )
-    entry.mission_id = request.get("request_id", "")
+    entry.mission_id = str(request_data.get("request_id", ""))
     if profile:
-        entry.project_id = profile.get("project_id", "")
-        entry.project_name = profile.get("project_name", "")
-        entry.source_root_display = profile.get("source_root", "")
-        entry.project_profile = profile.get("detected_profile", "")
+        entry.project_id = str(profile.get("project_id", ""))
+        entry.project_name = str(profile.get("project_name", ""))
+        entry.source_root_display = str(profile.get("source_root", ""))
+        entry.project_profile = str(profile.get("detected_profile", ""))
     if approvals:
-        entry.plan_sha256 = (approvals.get("history") or [{}])[-1:][0].get("plan_sha256", "") or ""
-        for h in approvals.get("history", []):
-            if h.get("plan_sha256"):
-                entry.plan_sha256 = h["plan_sha256"]
-                break
-    if gates:
-        entry.gates_passed = sum(1 for g in gates.get("results", []) if g.get("passed"))
-        entry.gates_failed = sum(1 for g in gates.get("results", []) if not g.get("passed"))
-    if decision:
-        entry.decision = decision.get("decision")
-        entry.policy_id = decision.get("policy_id", "")
-        entry.decision_path = str(run_dir / "decision.json")
-        if decision.get("reason", "").startswith("SOURCE_BASELINE_CHANGED"):
+        history_items = approvals.get("history")
+        if isinstance(history_items, list):
+            for h in history_items:
+                if isinstance(h, dict) and h.get("plan_sha256"):
+                    entry.plan_sha256 = str(h["plan_sha256"])
+                    break
+        elif history_items is not None:
             entry.integrity_status = "CORRUPT"
-    entry.final_state = manifest.get("status", "UNKNOWN")
+        if not entry.plan_sha256 and isinstance(approvals.get("plan_sha256"), str):
+            entry.plan_sha256 = approvals["plan_sha256"]
+    if not entry.plan_sha256 and plan and isinstance(plan.get("plan_sha256"), str):
+        entry.plan_sha256 = plan["plan_sha256"]
+    if gates:
+        results = gates.get("results", [])
+        if isinstance(results, list):
+            entry.gates_passed = sum(
+                1 for g in results if isinstance(g, dict) and g.get("passed")
+            )
+            entry.gates_failed = sum(
+                1 for g in results if isinstance(g, dict) and not g.get("passed")
+            )
+        else:
+            entry.integrity_status = "CORRUPT"
+    if decision:
+        raw_decision = decision.get("decision")
+        entry.decision = str(raw_decision) if raw_decision is not None else None
+        entry.policy_id = str(decision.get("policy_id", ""))
+        entry.decision_path = str(run_dir / "decision.json")
+        reason = decision.get("reason", "")
+        if isinstance(reason, str) and reason.startswith("SOURCE_BASELINE_CHANGED"):
+            entry.integrity_status = "CORRUPT"
+    entry.final_state = str(manifest_data.get("status", "UNKNOWN"))
     # Corrupt detection: manifest present but decision references missing file.
     if entry.decision and entry.decision_path and not Path(entry.decision_path).exists():
         entry.integrity_status = "CORRUPT"
@@ -153,8 +287,17 @@ def _derive_from_run(run_dir: Path) -> HistoryEntry | None:
 
 
 class RunHistory:
-    def __init__(self, runs_dir: Path = RUNS_DIR):
-        self.runs_dir = Path(runs_dir)
+    def __init__(self, runs_dir: Path | None = None):
+        if runs_dir is None:
+            self.runs_dir = Path(RUNS_DIR)
+            self.history_path = (
+                HISTORY_PATH
+                if HISTORY_PATH != RUNS_DIR / "history.jsonl"
+                else self.runs_dir / "history.jsonl"
+            )
+        else:
+            self.runs_dir = Path(runs_dir)
+            self.history_path = self.runs_dir / "history.jsonl"
 
     # -- indexing ------------------------------------------------------
     def index_run(self, run_id: str) -> HistoryEntry | None:
@@ -164,16 +307,18 @@ class RunHistory:
         entry = _derive_from_run(run_dir)
         if entry is None:
             return None
-        entries = _load_index()
-        replaced = False
-        for i, e in enumerate(entries):
-            if e.run_id == run_id:
-                entries[i] = entry
-                replaced = True
-                break
-        if not replaced:
-            entries.append(entry)
-        _save_index(entries)
+        lock = _lock_for_index(self.history_path)
+        with lock:
+            entries = _load_index_at(self.history_path)
+            replaced = False
+            for i, e in enumerate(entries):
+                if e.run_id == run_id:
+                    entries[i] = entry
+                    replaced = True
+                    break
+            if not replaced:
+                entries.append(entry)
+            _save_index_at(self.history_path, entries, backup=False)
         return entry
 
     def list_entries(
@@ -186,7 +331,7 @@ class RunHistory:
         since: str | None = None,
         limit: int | None = None,
     ) -> list[HistoryEntry]:
-        entries = _load_index()
+        entries = _load_index_at(self.history_path)
         if project:
             entries = [e for e in entries if e.project_id == project]
         if profile:
@@ -202,32 +347,36 @@ class RunHistory:
             entries = entries[-limit:]
         return entries
 
-    def show(self, run_id: str) -> dict | None:
-        for e in _load_index():
+    def show(self, run_id: str) -> dict[str, Any] | None:
+        for e in _load_index_at(self.history_path):
             if e.run_id == run_id:
                 run_dir = self.runs_dir / run_id
                 detail: dict[str, Any] = e.to_dict()
-                detail["artifacts"] = sorted(
-                    p.name for p in run_dir.iterdir() if p.is_file()
-                ) if run_dir.exists() else []
+                detail["artifacts"] = (
+                    sorted(p.name for p in run_dir.iterdir() if p.is_file())
+                    if run_dir.exists()
+                    else []
+                )
                 return detail
         return None
 
     # -- verify / rebuild ---------------------------------------------
-    def verify(self) -> dict:
-        entries = _load_index()
-        corrupt = []
+    def verify(self) -> dict[str, Any]:
+        entries = _load_index_at(self.history_path)
+        corrupt: list[str] = []
         checked = 0
         for e in entries:
+            if e.integrity_status == "CORRUPT" and e.run_id.startswith("<"):
+                corrupt.append(e.run_id)
+                continue
             run_dir = self.runs_dir / e.run_id
             if not run_dir.exists():
                 e.integrity_status = "CORRUPT"
                 corrupt.append(e.run_id)
                 continue
             checked += 1
-            # Re-derive and compare key fields.
             derived = _derive_from_run(run_dir)
-            if derived is None:
+            if derived is None or derived.integrity_status == "CORRUPT":
                 e.integrity_status = "CORRUPT"
                 corrupt.append(e.run_id)
                 continue
@@ -246,29 +395,21 @@ class RunHistory:
             "integrity_status": "VALID" if not corrupt else "CORRUPT",
         }
 
-    def rebuild(self) -> dict:
+    def rebuild(self) -> dict[str, Any]:
         """Rescan all run directories, validate, and rewrite the index."""
-        if HISTORY_PATH.exists():
-            shutil.copy2(HISTORY_PATH, HISTORY_PATH.with_suffix(".jsonl.bak"))
         entries: list[HistoryEntry] = []
-        corrupt = []
+        corrupt: list[str] = []
         if self.runs_dir.exists():
             for run_dir in sorted(self.runs_dir.iterdir()):
                 if not run_dir.is_dir() or not run_dir.name.startswith("TK-"):
                     continue
-                manifest = _read_json(run_dir / "manifest.json")
-                if manifest is None:
-                    # Run dir without manifest: record as corrupt but keep.
-                    ent = HistoryEntry(run_id=run_dir.name, integrity_status="CORRUPT")
-                    entries.append(ent)
-                    corrupt.append(run_dir.name)
-                    continue
                 derived = _derive_from_run(run_dir)
                 if derived is None:
                     derived = HistoryEntry(run_id=run_dir.name, integrity_status="CORRUPT")
+                if derived.integrity_status == "CORRUPT":
                     corrupt.append(run_dir.name)
                 entries.append(derived)
-        _save_index(entries)
+        _save_index_at(self.history_path, entries, backup=True)
         return {
             "rebuilt": len(entries),
             "corrupt": corrupt,
@@ -280,9 +421,9 @@ def index_run(run_id: str) -> HistoryEntry | None:
     return RunHistory().index_run(run_id)
 
 
-def history_verify() -> dict:
+def history_verify() -> dict[str, Any]:
     return RunHistory().verify()
 
 
-def history_rebuild() -> dict:
+def history_rebuild() -> dict[str, Any]:
     return RunHistory().rebuild()
