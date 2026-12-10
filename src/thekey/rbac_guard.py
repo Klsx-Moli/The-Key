@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -50,7 +52,9 @@ def _install_production_backend_once(backend: AuthorizationBackend) -> None:
     global _backend, _backend_installed
     if _backend_installed:
         raise RuntimeError("AUTHORIZATION_BACKEND_ALREADY_CONFIGURED")
-    if backend.__class__.__module__.split(".")[-1] != "production_backend":
+    from .production_backend import ProductionAuthorizationBackend
+
+    if type(backend) is not ProductionAuthorizationBackend:
         raise RuntimeError("NON_PRODUCTION_BACKEND_INSTALL_DENIED")
     _backend = backend
     _backend_installed = True
@@ -89,7 +93,9 @@ def enforce_action_context(
     except ValidationError as exc:
         raise AuthorizationDeniedError(_validation_reason(exc)) from exc
 
-    if run_id is not None and context.run_id != run_id:
+    if not isinstance(action_id, str) or not action_id.strip() or action_id != action_id.strip():
+        raise AuthorizationDeniedError("ACTION_ID_INVALID")
+    if run_id is not None and (not isinstance(run_id, str) or context.run_id != run_id):
         raise AuthorizationDeniedError("RUN_ID_MISMATCH")
     if context.role not in _ALLOWED_PHYSICAL_ROLES:
         raise AuthorizationDeniedError("ROLE_NOT_ALLOWED")
@@ -100,8 +106,15 @@ def enforce_action_context(
     }
     if context.review_verdict in vetoes:
         raise AuthorizationDeniedError(vetoes[context.review_verdict])
+    if (
+        context.review_verdict is not ActionReviewVerdict.PASS
+        or context.checkmate_receipt.verdict is not ActionReviewVerdict.PASS
+    ):
+        raise AuthorizationDeniedError("REVIEW_VERDICT_INVALID_OR_MISSING")
     if action_id not in context.sovereign_receipt.allowed_action_ids:
         raise AuthorizationDeniedError("ACTION_NOT_SOVEREIGN_AUTHORIZED")
+    if not isinstance(parameters, Mapping):
+        raise AuthorizationDeniedError("PARAMETERS_INVALID")
 
     try:
         raw_decision = _backend.authorize(
@@ -121,6 +134,9 @@ def enforce_action_context(
         raise AuthorizationDeniedError("POLICY_DECISION_INVALID") from exc
     if not decision.allowed:
         raise AuthorizationDeniedError(decision.reason_code)
-    if decision.policy_bundle_hash != context.policy_bundle_hash:
+    if decision.policy_bundle_hash is None or not hmac.compare_digest(
+        decision.policy_bundle_hash.encode("utf-8"),
+        context.policy_bundle_hash.encode("utf-8"),
+    ):
         raise AuthorizationDeniedError("POLICY_BUNDLE_HASH_MISMATCH")
     return AuthorizedAction(context=context, decision=decision)

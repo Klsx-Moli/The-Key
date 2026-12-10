@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -14,10 +14,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from .actions import redact_sensitive_text, sanitize_subprocess_env
 from .config import THEKEY_DIR
 from .errors import UnsupportedProjectProfileError
 from .policies import PolicyEngine
-from .project_loader import inspect_project
+from .project_loader import _is_reparse_point, _is_symlink, inspect_project
 from .project_profiler import profile_project
 
 PROJECT_TEST_CONSENT = "execute_trusted_tests"
@@ -48,12 +49,26 @@ def _external_tests_for(source: Path, local_test_roots: list[str]) -> Path | Non
     """Return a conventional sibling monorepo test root when one is present."""
     if local_test_roots:
         return None
-    candidate = source.parent / "tests" / source.name
-    if not candidate.is_dir():
+    tests_parent = source.parent / "tests"
+    if _is_symlink(tests_parent) or _is_reparse_point(tests_parent):
+        return None
+    candidate = tests_parent / source.name
+    if _is_symlink(candidate) or _is_reparse_point(candidate) or not candidate.is_dir():
         return None
     try:
-        if any(candidate.rglob("test_*.py")):
-            return candidate.resolve()
+        for dirpath, dirnames, filenames in os.walk(candidate, followlinks=False):
+            cur = Path(dirpath)
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not _is_symlink(cur / d) and not _is_reparse_point(cur / d)
+            ]
+            for fname in filenames:
+                fpath = cur / fname
+                if _is_symlink(fpath) or _is_reparse_point(fpath):
+                    continue
+                if fname.startswith("test_") and fname.endswith(".py"):
+                    return candidate.resolve()
     except OSError:
         return None
     return None
@@ -69,8 +84,9 @@ def _combined_input_hash(source_hash: str, external_test_hash: str | None) -> st
 
 
 def inspect_application(source: str | Path, *, output: Path | None = None) -> dict:
-    source_path = Path(source).expanduser().resolve()
-    inspection = inspect_project(source_path)
+    raw_source = Path(source).expanduser()
+    inspection = inspect_project(raw_source)
+    source_path = Path(inspection.source_root)
     external_test_path = _external_tests_for(source_path, inspection.test_roots)
     external_test_inspection = (
         inspect_project(external_test_path) if external_test_path else None
@@ -198,30 +214,93 @@ def inspect_application(source: str | Path, *, output: Path | None = None) -> di
     return result
 
 
+def _assert_no_unsafe_components(root: Path, relative: str) -> None:
+    rel_path = Path(relative)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        raise OSError(f"unsafe project path: {relative}")
+    cur = root
+    for part in rel_path.parts:
+        if part in ("", "."):
+            continue
+        cur = cur / part
+        if _is_symlink(cur) or _is_reparse_point(cur):
+            raise OSError(f"unsafe link in project path: {relative}")
+
+
 def _copy_inspected_files(source: Path, target: Path, canonical_hashes: dict[str, str]) -> None:
+    if _is_symlink(source) or _is_reparse_point(source):
+        raise OSError(f"unsafe source root link: {source}")
     target.mkdir(parents=True, exist_ok=False)
+    resolved_source = source.resolve()
     resolved_target = target.resolve()
-    for relative in sorted(canonical_hashes):
-        source_file = (source / relative).resolve()
-        target_file = (target / relative).resolve()
+    for relative, expected_hash in sorted(canonical_hashes.items()):
+        _assert_no_unsafe_components(resolved_source, relative)
+        source_file = (resolved_source / relative).resolve()
+        target_file = (resolved_target / relative).resolve()
         try:
+            source_file.relative_to(resolved_source)
             target_file.relative_to(resolved_target)
         except ValueError as exc:
-            raise ValueError(f"unsafe project path: {relative}") from exc
+            raise OSError(f"unsafe project path: {relative}") from exc
+        st = os.lstat(source_file)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"non-regular source file refused: {relative}")
+        data = source_file.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected_hash:
+            raise OSError(f"source file mutated during copy: {relative}")
         target_file.parent.mkdir(parents=True, exist_ok=True)
-        target_file.write_bytes(source_file.read_bytes())
+        target_file.write_bytes(data)
 
 
 def _copy_dotnet_build_state(source: Path, target: Path) -> None:
     """Copy only local NuGet/MSBuild state needed by a no-restore build.
 
     ``obj`` is generated state and is intentionally not part of the immutable
-    source baseline.  It is copied into the disposable workspace solely so a
-    no-network .NET build can report the real SDK/dependency problem.
+    source baseline. It is copied into the disposable workspace without
+    following symlinks or reparse points so a malicious ``obj`` link can never
+    exfiltrate host files into the isolated workspace.
     """
     source_obj = source / "obj"
-    if source_obj.is_dir():
-        shutil.copytree(source_obj, target / "obj", dirs_exist_ok=True)
+    if _is_symlink(source_obj) or _is_reparse_point(source_obj):
+        raise OSError("unsafe link on dotnet obj directory")
+    if not source_obj.is_dir():
+        return
+    resolved_obj_src = source_obj.resolve()
+    target_obj = target / "obj"
+    target_obj.mkdir(parents=True, exist_ok=True)
+    resolved_obj_dst = target_obj.resolve()
+    for dirpath, dirnames, filenames in os.walk(resolved_obj_src, followlinks=False):
+        cur = Path(dirpath)
+        for d in dirnames:
+            child_dir = cur / d
+            if _is_symlink(child_dir) or _is_reparse_point(child_dir):
+                raise OSError(f"unsafe link in dotnet obj directory: {d}")
+        for fname in filenames:
+            src_file = cur / fname
+            if _is_symlink(src_file) or _is_reparse_point(src_file):
+                raise OSError(f"unsafe link in dotnet obj directory: {fname}")
+            st = os.lstat(src_file)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = src_file.resolve().relative_to(resolved_obj_src)
+            dst_file = (resolved_obj_dst / rel).resolve()
+            dst_file.relative_to(resolved_obj_dst)
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            dst_file.write_bytes(src_file.read_bytes())
+
+
+def _validate_relative_build_arg(arg: str, workspace: Path) -> str:
+    if not isinstance(arg, str) or not arg.strip() or arg.startswith("-"):
+        raise OSError(f"unsafe build project argument: {arg!r}")
+    rel = Path(arg)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise OSError(f"unsafe build project path: {arg!r}")
+    resolved_ws = workspace.resolve()
+    try:
+        (resolved_ws / rel).resolve().relative_to(resolved_ws)
+    except ValueError as exc:
+        raise OSError(f"build project escapes workspace: {arg!r}") from exc
+    return arg
 
 
 def _persist_result(result: dict, destination: Path) -> dict:
@@ -235,22 +314,10 @@ def _persist_result(result: dict, destination: Path) -> dict:
 
 
 def _redact_process_output(text: str, workspace: Path) -> str:
-    """Return bounded diagnostic text without obvious credential values."""
+    """Return bounded diagnostic text without credential values or host workspace paths."""
     normalized = text.replace(str(workspace), "<isolated-workspace>")
     normalized = normalized.replace(str(workspace).replace("\\", "/"), "<isolated-workspace>")
-    redactions = (
-        (re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"), "<redacted-openai-key>"),
-        (
-            re.compile(
-                r"(?i)(api[_-]?key|access[_-]?token|auth[_-]?token|password)"
-                r"(\s*[:=]\s*)[^\s,;]+"
-            ),
-            r"\1\2<redacted>",
-        ),
-        (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}"), "Bearer <redacted>"),
-    )
-    for pattern, replacement in redactions:
-        normalized = pattern.sub(replacement, normalized)
+    normalized = redact_sensitive_text(normalized)
     if len(normalized) <= MAX_PROCESS_OUTPUT_CHARS:
         return normalized.strip()
     half = MAX_PROCESS_OUTPUT_CHARS // 2
@@ -286,9 +353,8 @@ def _run_bounded_command(
     timeout_seconds: int = 300,
     extra_environment: dict[str, str] | None = None,
 ) -> dict:
-    """Run a fixed, audited command in an isolated workspace."""
-    env = os.environ.copy()
-    env.update(extra_environment or {})
+    """Run a fixed, audited command in an isolated workspace with sanitized env."""
+    env = sanitize_subprocess_env(extra_env=extra_environment)
     started = time.monotonic()
     timed_out = False
     try:
@@ -300,18 +366,24 @@ def _run_bounded_command(
             timeout=timeout_seconds,
             env=env,
         )
-        returncode = process.returncode
+        returncode: int | None = process.returncode
         stdout = process.stdout
         stderr = process.stderr
     except subprocess.TimeoutExpired as exc:
         timed_out = True
         returncode = None
-        stdout = exc.stdout or ""
-        stderr = exc.stderr or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
+        raw_stdout = exc.stdout or ""
+        raw_stderr = exc.stderr or ""
+        stdout = (
+            raw_stdout.decode("utf-8", errors="replace")
+            if isinstance(raw_stdout, bytes)
+            else raw_stdout
+        )
+        stderr = (
+            raw_stderr.decode("utf-8", errors="replace")
+            if isinstance(raw_stderr, bytes)
+            else raw_stderr
+        )
         stderr += f"\nTimed out after {timeout_seconds} seconds."
     except FileNotFoundError as exc:
         returncode = None
@@ -450,26 +522,43 @@ def _diagnostics_for(
 def _limited_secret_scan(workspace: Path, policy) -> dict:
     patterns = [re.compile(item) for item in policy.secret_scan_scope["patterns"]]
     excluded = {item.casefold() for item in policy.excluded_directories}
-    # Build output is not authored application source.  In particular .NET
+    # Build output is not authored application source. In particular .NET
     # cache files are high-entropy hashes and must never become false secret
     # findings after we copy local restore state into an isolated workspace.
     excluded.update({"bin", "obj", "dist", "build", "artifacts", "publish", "target"})
     findings: list[dict] = []
-    for path in workspace.rglob("*"):
-        if not path.is_file() or any(part.casefold() in excluded for part in path.parts):
-            continue
-        try:
-            if path.stat().st_size > 1_048_576:
+    resolved_ws = workspace.resolve()
+    for dirpath, dirnames, filenames in os.walk(resolved_ws, followlinks=False):
+        cur = Path(dirpath)
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d.casefold() not in excluded
+            and not _is_symlink(cur / d)
+            and not _is_reparse_point(cur / d)
+        ]
+        for fname in filenames:
+            path = cur / fname
+            if _is_symlink(path) or _is_reparse_point(path) or not path.is_file():
                 continue
-            raw = path.read_bytes()
-            if b"\x00" in raw[:1024]:
+            try:
+                rel = path.resolve().relative_to(resolved_ws)
+            except ValueError:
                 continue
-            text = raw.decode("utf-8", errors="ignore")
-        except OSError:
-            continue
-        for index, line in enumerate(text.splitlines(), 1):
-            if any(pattern.search(line) for pattern in patterns):
-                findings.append({"path": str(path.relative_to(workspace)), "line": index})
+            if any(part.casefold() in excluded for part in rel.parts):
+                continue
+            try:
+                if path.stat().st_size > 1_048_576:
+                    continue
+                raw = path.read_bytes()
+                if b"\x00" in raw[:1024]:
+                    continue
+                text = raw.decode("utf-8", errors="ignore")
+            except OSError:
+                continue
+            for index, line in enumerate(text.splitlines(), 1):
+                if any(pattern.search(line) for pattern in patterns):
+                    findings.append({"path": str(rel), "line": index})
     return {"passed": not findings, "finding_count": len(findings), "findings": findings[:50]}
 
 
@@ -478,13 +567,14 @@ def _run_dotnet_test_projects(
 ) -> dict | None:
     if not projects:
         return None
+    safe_projects = [_validate_relative_build_arg(project, workspace) for project in projects]
     runs = [
         _run_bounded_command(
             ["dotnet", "test", project, "--no-restore", "--configuration", "Release", "--nologo"],
             workspace,
             timeout_seconds=timeout_seconds,
         )
-        for project in projects
+        for project in safe_projects
     ]
     text = "\n".join(run["output_excerpt"] for run in runs)
     encoded = text.encode("utf-8", errors="replace")
@@ -495,7 +585,7 @@ def _run_dotnet_test_projects(
         "output_sha256": hashlib.sha256(encoded).hexdigest(),
         "output_bytes": len(encoded),
         "output_excerpt": _redact_process_output(text, workspace),
-        "projects": projects,
+        "projects": safe_projects,
     }
 
 
@@ -510,8 +600,9 @@ def verify_application(
             "Explicit consent is required because project tests execute trusted local code "
             "without an operating-system sandbox."
         )
-    source_path = Path(source).expanduser().resolve()
-    inspection_before = inspect_project(source_path)
+    raw_source = Path(source).expanduser()
+    inspection_before = inspect_project(raw_source)
+    source_path = Path(inspection_before.source_root)
     external_test_path = _external_tests_for(source_path, inspection_before.test_roots)
     external_test_before = (
         inspect_project(external_test_path) if external_test_path else None
@@ -528,7 +619,7 @@ def verify_application(
     profile_name = profile["detected_profile"]
     is_dotnet = profile_name.startswith("dotnet-")
     try:
-        if external_test_before:
+        if external_test_before and external_test_path is not None:
             _copy_inspected_files(
                 source_path,
                 workspace / source_path.name,
@@ -540,7 +631,7 @@ def verify_application(
                 external_test_before.canonical_hashes,
             )
             project_workspace = workspace / source_path.name
-            test_arguments = ["-m", "pytest", "-q", str(Path("tests") / source_path.name)]
+            test_arguments = ["-m", "pytest", "-q", "--", str(Path("tests") / source_path.name)]
         else:
             _copy_inspected_files(
                 source_path,
@@ -593,7 +684,7 @@ def verify_application(
                     "gate": "ISOLATED_COPY_CREATED",
                     "passed": False,
                     "status": "FAILED",
-                    "reason": f"{type(exc).__name__}: {exc}",
+                    "reason": _redact_process_output(f"{type(exc).__name__}: {exc}", workspace),
                 },
                 {
                     "gate": "SOURCE_UNCHANGED",
@@ -611,7 +702,7 @@ def verify_application(
         return _persist_result(result, destination)
 
     if is_dotnet:
-        csproj = profile["packaging"]["csproj"]
+        csproj = _validate_relative_build_arg(profile["packaging"]["csproj"], workspace)
         compile_result = _run_bounded_command(
             ["dotnet", "build", csproj, "--no-restore", "--configuration", "Release", "--nologo"],
             workspace,
@@ -663,7 +754,7 @@ def verify_application(
         )
         compile_gate = "MAVEN_COMPILE_PASSED"
     else:
-        # ``-b`` keeps bytecode beside the copied sources.  Besides making the
+        # ``-b`` keeps bytecode beside the copied sources. Besides making the
         # generated artifact easy to discard with the workspace, this avoids
         # the extra ``__pycache__`` path depth that can trigger Windows error 206.
         compile_result = _run_bounded_python(
