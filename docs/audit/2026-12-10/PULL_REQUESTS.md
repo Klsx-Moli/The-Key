@@ -25,3 +25,19 @@ Los PRs #3–#9 no se pueden revisar como cambios independientes hasta que #1 es
 ## Ninguno fusionado
 
 Nada se ha fusionado en esta auditoría: las nueve propuestas quedan para revisión humana.
+
+## Adenda — estado real de CI por PR (medido)
+
+| PR | Rama | Run | Resultado |
+|---|---|---|---|
+| #2 | `agent/…/fase0-baseline` | `48436709353` | **success** (`windows`, `docs-gates`, `secret-scan`) |
+| #1 | `agent/…/sanitize-session-evidence` | `48433141349` | **failure** en `docs-gates` → `ES/EN parity gate RESULT: FAIL` |
+
+Lectura: **el PR #1 está rojo porque no contiene el arreglo del gate de paridad
+que vive en el PR #2.** No es un defecto del trabajo de seguridad de #1: es la
+consecuencia de tener dos líneas que arreglan y usan el mismo gate en ramas
+distintas.
+
+Esto confirma el orden de integración de `BRANCH_MAP.md`: fusionar #2 primero
+deja el gate corregido en `main`, y #1 pasa a verde al rebasar sobre él. Al
+revés, #2 heredaría un `main` con el gate roto.
